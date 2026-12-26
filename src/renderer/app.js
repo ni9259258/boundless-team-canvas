@@ -156,12 +156,12 @@ function avatarHTML(member, size) {
   return `<span class="avatar ${online ? '' : 'offline'}" style="width:${size}px;height:${size}px" title="${esc(member.name)}">${inner}</span>`;
 }
 B.avatarHTML = avatarHTML;
-/* 上传动态头像校验：≤5MB；MP4 时长 ≤10 秒。返回错误文案，null=通过。 */
-const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+/* 上传动态头像校验：≤10MB（不卡分辨率）；MP4 时长 ≤10 秒。返回错误文案，null=通过。 */
+const AVATAR_MAX_BYTES = 10 * 1024 * 1024;
 const AVATAR_MAX_SECONDS = 10;
 function checkAvatarFile(f) {
   return new Promise((resolve) => {
-    if (f.size > AVATAR_MAX_BYTES) return resolve('头像文件超过 5MB，换个小点的');
+    if (f.size > AVATAR_MAX_BYTES) return resolve('头像文件超过 10MB，换个小点的');
     if (!/video\/mp4|\.mp4$/i.test(f.type + ' ' + f.name)) return resolve(null);
     const v = document.createElement('video');
     const url = URL.createObjectURL(f);
@@ -214,7 +214,7 @@ function renderObPickers() {
   $('#obAvatars').innerHTML = window.BoundlessAvatars.list.map(a =>
     `<button class="avatar-pick ${a.id === B.ob.avatarId && !B.pendingAvatarFile ? 'on' : ''}" data-a="${a.id}" title="${a.name}">${window.BoundlessAvatars.avatarSVG(a.id, true)}</button>`).join('');
   $$('#obAvatars .avatar-pick').forEach(d => d.onclick = () => {
-    B.ob.avatarId = d.dataset.a; B.pendingAvatarFile = null; $('#obAvatarHint').textContent = '支持 GIF / 动态 WebP / APNG / 短 MP4，≤5MB、≤10 秒';
+    B.ob.avatarId = d.dataset.a; B.pendingAvatarFile = null; $('#obAvatarHint').textContent = '支持 GIF / 动态 WebP / APNG / 短 MP4，≤10MB、≤10 秒';
     renderObPickers();
   });
 }
@@ -552,7 +552,7 @@ async function refreshMembers() {
 function renderOnline() {
   const online = B.members.filter(m => m.online);
   const show = online.slice(0, 8);
-  $('#onlineAvatars').innerHTML = show.map(m => avatarHTML(m, 38)).join('') +
+  $('#onlineAvatars').innerHTML = show.map(m => avatarHTML(m, 48)).join('') +
     (online.length > 8 ? `<span class="online-more">+${online.length - 8}</span>` : '');
   $$('#onlineAvatars video[data-offline]').forEach(v => v.pause());
 }
@@ -561,7 +561,7 @@ function renderMembers() {
   const sorted = B.members.slice().sort((a, b) => (b.online - a.online) || String(a.name).localeCompare(String(b.name), 'zh'));
   $('#memberList').innerHTML = sorted.map(m => `
     <div class="member-row">
-      ${avatarHTML(m, 48)}
+      ${avatarHTML(m, 56)}
       <div class="who"><b>${esc(m.name)}${m.isSpaceAdmin ? '<span class="tag admin">空间管理员</span>' : ''}${B.me && m.id === B.me.id ? '<span class="tag">我</span>' : ''}</b>
       <span class="hint">${m.online ? '在线' : '离线 · 最后上线 ' + fmtTime(m.lastSeen)}</span></div>
       <span class="dot" style="background:${esc(m.color || '#888')}"></span>
@@ -598,7 +598,7 @@ async function memberAdmin(action, m, value) {
 function renderMeChip() {
   if (!B.me) return;
   const me = Object.assign({ online: true }, B.me);
-  $('#meChip').innerHTML = `${avatarHTML(me, 44)}<div style="min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(B.me.name)}</b>
+  $('#meChip').innerHTML = `${avatarHTML(me, 56)}<div style="min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(B.me.name)}</b>
     <span class="hint">${isSpaceAdmin() ? '空间管理员' : '成员'} · 点这里改身份</span></div>`;
 }
 
@@ -905,7 +905,7 @@ async function showSearch(q) {
     }
     if ((r.members || []).length) {
       html += '<div class="side-label" style="margin-top:14px">成员</div>' + r.members.map(m =>
-        `<div class="list-row">${avatarHTML(Object.assign({ online: !!m.online }, m), 40)}<div class="grow"><b>${esc(m.name)}</b>
+        `<div class="list-row">${avatarHTML(Object.assign({ online: !!m.online }, m), 48)}<div class="grow"><b>${esc(m.name)}</b>
          <span class="hint">${m.online ? '在线' : '离线'}</span></div></div>`).join('');
     }
     if ((r.canvases || []).length) {
@@ -959,7 +959,7 @@ async function showSettings() {
   const renderIdentities = () => {
     const list = B.cfg.identities && B.cfg.identities.length ? B.cfg.identities : [identity];
     $('#setIdentities', body).innerHTML = list.map((idn, i) => `
-      <div class="list-row">${avatarHTML({ name: idn.name, color: idn.color, avatarId: idn.avatarId, avatarFileId: idn.avatarFileId, online: true }, 44)}
+      <div class="list-row">${avatarHTML({ name: idn.name, color: idn.color, avatarId: idn.avatarId, avatarFileId: idn.avatarFileId, online: true }, 52)}
         <div class="grow"><b>${esc(idn.name)}${i === (B.cfg.activeIdentity || 0) ? '<span class="tag">当前</span>' : ''}</b></div>
         ${i !== (B.cfg.activeIdentity || 0) ? `<button class="btn small" data-switch-id="${i}">切换</button>` : ''}</div>`).join('');
     $$('[data-switch-id]', body).forEach(b => b.onclick = async () => {
@@ -1038,7 +1038,7 @@ async function editMyIdentity() {
     <label class="fld">名字<input id="eiName" maxlength="24" value="${esc(B.me ? B.me.name : identity.name)}"></label>
     <label class="fld">专属颜色<div class="color-row" id="eiColors"></div></label>
     <label class="fld">动态头像<div class="avatar-grid" id="eiAvatars"></div></label>
-    <div class="path-row"><button class="btn" id="eiUpload">上传动态头像</button><span class="hint" id="eiHint">GIF / 动态 WebP / APNG / 短 MP4，≤5MB、≤10 秒</span></div>
+    <div class="path-row"><button class="btn" id="eiUpload">上传动态头像</button><span class="hint" id="eiHint">GIF / 动态 WebP / APNG / 短 MP4，≤10MB、≤10 秒</span></div>
     <input type="file" id="eiFile" accept="image/gif,image/webp,image/png,video/mp4" class="hidden">
     <div class="modal-actions"><button class="btn" id="eiCancel">取消</button><button class="btn primary" id="eiOk">保存</button></div>`);
   const render = () => {
@@ -1148,7 +1148,7 @@ function renderWatchMembers() {
   if (!el || !B.watch) return;
   el.innerHTML = (B.watch.members || []).map(id => {
     const m = memberById(id) || { name: '成员', online: true };
-    return `<span class="watch-member">${avatarHTML(Object.assign({}, m, { online: true }), 42)}${esc(m.name)}${id === B.watch.hostId ? '<span class="tag admin">房主</span>' : ''}</span>`;
+    return `<span class="watch-member">${avatarHTML(Object.assign({}, m, { online: true }), 48)}${esc(m.name)}${id === B.watch.hostId ? '<span class="tag admin">房主</span>' : ''}</span>`;
   }).join('');
 }
 function updateWatchBar() {

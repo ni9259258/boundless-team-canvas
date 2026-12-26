@@ -31,7 +31,7 @@ The first person who creates a space becomes the **host**: their PC stores the f
 - **Zero-config joining** — hosts are auto-discovered on the LAN (UDP broadcast); teammates just type a name and pick a color/avatar. No passwords.
 - **Infinite canvas, many rooms** — multiple projects and canvases; each canvas is its own sync room, so a big team doesn't flood each other.
 - **Original files, always** — uploads are stored as-is with hash de-duplication; downloads return the exact original bytes and filename. Video streams with Range support for smooth seeking.
-- **Presence** — animated avatars (upload GIF/WebP/APNG/short MP4, ≤5 MB, ≤10 s), name + color identity, live selection outlines showing who has what selected.
+- **Presence** — animated avatars (upload GIF/WebP/APNG/short MP4, ≤10 MB, ≤10 s), name + color identity, live selection outlines showing who has what selected.
 - **Fullscreen immersive mode** — F11 or the top-bar Fullscreen button hides the sidebar and top bar, leaving only the canvas; Esc or the floating button exits.
 - **Watch together** — invite teammates into a watch room; play/pause/seek stay in sync with the host of the room.
 - **Organize** — frames, bookmarks, an asset library, full-text + pinyin-initial search across canvases, cards, assets and members.
