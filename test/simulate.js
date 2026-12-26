@@ -198,6 +198,27 @@ async function main() {
     const afterRestore = (await api.get(`/api/canvas/${canvas1.id}`)).body;
     check('恢复后卡片回到画布', afterRestore.cards.some((c) => c.id === cardId));
 
+    // 一键清空：非空间管理员拒绝，空间管理员可清空
+    clientA.send({
+      t: 'op', canvasId: canvas1.id, opId: 'add-trash-1',
+      op: { kind: 'card.add', card: { id: 'card_trash_1', kind: 'note', text: '待清空', x: 0, y: 0, w: 200, h: 120 } },
+    });
+    await sleep(200);
+    clientA.send({ t: 'op', canvasId: canvas1.id, opId: 'del-trash-1', op: { kind: 'card.delete', id: 'card_trash_1' } });
+    await sleep(200);
+    const trashBeforeClear = (await api.get('/api/trash')).body;
+    const clearEntry = trashBeforeClear.find((t) => t.kind === 'card' && t.card.id === 'card_trash_1');
+    check('待清空卡片已进回收站', !!clearEntry);
+    const purgeByOther = await api.post('/api/trash/purge', { id: clearEntry.id, actorId: joinB.id });
+    check('非管理员不能彻底删除别人删的项', purgeByOther.status === 403, `status=${purgeByOther.status}`);
+    const clearByOther = await api.post('/api/trash/purge', { actorId: joinB.id });
+    check('非空间管理员不能一键清空回收站', clearByOther.status === 403, `status=${clearByOther.status}`);
+    const clearByAdmin = await api.post('/api/trash/purge', { actorId: joinA.id });
+    check('空间管理员一键清空回收站', clearByAdmin.status === 200 && clearByAdmin.body.purged >= 1,
+      `purged=${clearByAdmin.body && clearByAdmin.body.purged}`);
+    const trashAfterClear = (await api.get('/api/trash')).body;
+    check('清空后回收站为空', Array.isArray(trashAfterClear) && trashAfterClear.length === 0);
+
     // ---------- 4. select 在场 ----------
     console.log('\n[4] select 在场（颜色+名字选中框）');
     clientB.clear(); clientC.clear();

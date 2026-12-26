@@ -17,11 +17,13 @@ const ICONS = {
   swap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 8h13m0 0l-4-4m4 4l-4 4M20 16H7m0 0l4-4m-4 4l4 4"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 2h8l5 5v15H6z"/><path d="M14 2v5h5"/></svg>',
+  expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
+  compress: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>',
   music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>',
 };
 
 const B = {
-  cfg: null, hostname: '', appVersion: '1.0.0',
+  cfg: null, hostname: '', appVersion: '1.0.1',
   space: null,           // {host,port,spaceName,memberId,isHost}
   me: null, members: [], projects: [], canvases: [], assets: [],
   canvas: null,          // 当前画布完整数据
@@ -52,6 +54,21 @@ function toast(text, actionLabel, actionFn) {
   setTimeout(() => t.remove(), actionLabel ? 9000 : 4200);
 }
 B.toast = toast;
+
+/* 全屏沉浸模式：隐藏左侧任务框和顶部栏，只剩画布（底部工具条保留）。
+   入口：顶栏「全屏」按钮 / 底部工具条按钮 / F11；退出：Esc / 右上悬浮按钮 / F11。 */
+B.immersive = false;
+function setImmersive(on, fromMain) {
+  B.immersive = !!on;
+  document.body.classList.toggle('immersive', B.immersive);
+  $('#exitImmersive').classList.toggle('hidden', !B.immersive);
+  const tb = $('#toolbar button[data-tool="fullscreen"]');
+  if (tb) { tb.innerHTML = B.immersive ? ICONS.compress : ICONS.expand; tb.classList.toggle('on', B.immersive); }
+  if (!fromMain && window.boundless.setFullscreen) window.boundless.setFullscreen(B.immersive).catch(() => {});
+  window.dispatchEvent(new Event('resize')); // 画布区尺寸变了，触发重排
+}
+function toggleImmersive() { setImmersive(!B.immersive); }
+B.setImmersive = setImmersive; B.toggleImmersive = toggleImmersive;
 
 /* 通用弹窗：Electron 不支持 window.prompt，全部自绘。 */
 function modal(html) {
@@ -139,6 +156,21 @@ function avatarHTML(member, size) {
   return `<span class="avatar ${online ? '' : 'offline'}" style="width:${size}px;height:${size}px" title="${esc(member.name)}">${inner}</span>`;
 }
 B.avatarHTML = avatarHTML;
+/* 上传动态头像校验：≤5MB；MP4 时长 ≤10 秒。返回错误文案，null=通过。 */
+const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+const AVATAR_MAX_SECONDS = 10;
+function checkAvatarFile(f) {
+  return new Promise((resolve) => {
+    if (f.size > AVATAR_MAX_BYTES) return resolve('头像文件超过 5MB，换个小点的');
+    if (!/video\/mp4|\.mp4$/i.test(f.type + ' ' + f.name)) return resolve(null);
+    const v = document.createElement('video');
+    const url = URL.createObjectURL(f);
+    const done = (err) => { URL.revokeObjectURL(url); resolve(err); };
+    v.onloadedmetadata = () => done(v.duration > AVATAR_MAX_SECONDS ? '头像视频超过 10 秒，剪短一点' : null);
+    v.onerror = () => done('这个视频读不出来，换个文件试试');
+    v.src = url;
+  });
+}
 function memberById(id) { return B.members.find(m => m.id === id); }
 B.memberById = memberById;
 function saveFileMeta(meta) {
@@ -182,7 +214,7 @@ function renderObPickers() {
   $('#obAvatars').innerHTML = window.BoundlessAvatars.list.map(a =>
     `<button class="avatar-pick ${a.id === B.ob.avatarId && !B.pendingAvatarFile ? 'on' : ''}" data-a="${a.id}" title="${a.name}">${window.BoundlessAvatars.avatarSVG(a.id, true)}</button>`).join('');
   $$('#obAvatars .avatar-pick').forEach(d => d.onclick = () => {
-    B.ob.avatarId = d.dataset.a; B.pendingAvatarFile = null; $('#obAvatarHint').textContent = '支持 GIF / 动态 WebP / APNG / 短 MP4，≤2MB';
+    B.ob.avatarId = d.dataset.a; B.pendingAvatarFile = null; $('#obAvatarHint').textContent = '支持 GIF / 动态 WebP / APNG / 短 MP4，≤5MB、≤10 秒';
     renderObPickers();
   });
 }
@@ -520,7 +552,7 @@ async function refreshMembers() {
 function renderOnline() {
   const online = B.members.filter(m => m.online);
   const show = online.slice(0, 8);
-  $('#onlineAvatars').innerHTML = show.map(m => avatarHTML(m, 30)).join('') +
+  $('#onlineAvatars').innerHTML = show.map(m => avatarHTML(m, 38)).join('') +
     (online.length > 8 ? `<span class="online-more">+${online.length - 8}</span>` : '');
   $$('#onlineAvatars video[data-offline]').forEach(v => v.pause());
 }
@@ -529,7 +561,7 @@ function renderMembers() {
   const sorted = B.members.slice().sort((a, b) => (b.online - a.online) || String(a.name).localeCompare(String(b.name), 'zh'));
   $('#memberList').innerHTML = sorted.map(m => `
     <div class="member-row">
-      ${avatarHTML(m, 38)}
+      ${avatarHTML(m, 48)}
       <div class="who"><b>${esc(m.name)}${m.isSpaceAdmin ? '<span class="tag admin">空间管理员</span>' : ''}${B.me && m.id === B.me.id ? '<span class="tag">我</span>' : ''}</b>
       <span class="hint">${m.online ? '在线' : '离线 · 最后上线 ' + fmtTime(m.lastSeen)}</span></div>
       <span class="dot" style="background:${esc(m.color || '#888')}"></span>
@@ -566,7 +598,7 @@ async function memberAdmin(action, m, value) {
 function renderMeChip() {
   if (!B.me) return;
   const me = Object.assign({ online: true }, B.me);
-  $('#meChip').innerHTML = `${avatarHTML(me, 34)}<div style="min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(B.me.name)}</b>
+  $('#meChip').innerHTML = `${avatarHTML(me, 44)}<div style="min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(B.me.name)}</b>
     <span class="hint">${isSpaceAdmin() ? '空间管理员' : '成员'} · 点这里改身份</span></div>`;
 }
 
@@ -781,7 +813,11 @@ async function showTrash() {
     const r = await api('/api/trash');
     const items = Array.isArray(r) ? r : (r.trash || r.items || []);
     if (!items.length) { body.innerHTML = '<div class="hint">回收站是空的。</div>'; return; }
-    body.innerHTML = items.map(it => {
+    const clearBar = isSpaceAdmin()
+      ? `<div class="row-between" style="margin-bottom:10px"><span class="hint">共 ${items.length} 项</span>
+         <button class="btn small danger" id="trashClearAll">一键清空</button></div>`
+      : `<div class="hint" style="margin-bottom:10px">共 ${items.length} 项（只有空间管理员能一键清空）</div>`;
+    body.innerHTML = clearBar + items.map(it => {
       const card = it.card || {};
       const meta = card.fileId ? (B.fileMeta[card.fileId] || {}) : {};
       const name = it.kind === 'canvas' ? ('画布「' + ((it.canvas || {}).name || '') + '」')
@@ -792,6 +828,17 @@ async function showTrash() {
         <button class="btn small" data-restore="${esc(it.id)}">恢复</button>
         <button class="btn small danger" data-purge="${esc(it.id)}">彻底删除</button></div>`;
     }).join('');
+    const clearBtn = $('#trashClearAll', body);
+    if (clearBtn) clearBtn.onclick = async () => {
+      if (!await askConfirm('一键清空回收站',
+        `确定清空回收站里的全部 ${items.length} 项？清空后全部不可恢复，删掉的画布和卡片都找不回来了。`,
+        '清空')) return;
+      try {
+        const r = await api('/api/trash/purge', { method: 'POST', body: JSON.stringify({ actorId: B.me.id }) });
+        toast(`回收站已清空（${r.purged != null ? r.purged : items.length} 项）`);
+      } catch (e) { toast('清空失败：' + friendlyError(e)); }
+      showTrash();
+    };
     $$('[data-restore]', body).forEach(b => b.onclick = async () => {
       await api('/api/trash/restore', { method: 'POST', body: JSON.stringify({ id: b.dataset.restore, actorId: B.me.id }) }).catch(e => toast(e.message));
       toast('已恢复'); showTrash();
@@ -858,7 +905,7 @@ async function showSearch(q) {
     }
     if ((r.members || []).length) {
       html += '<div class="side-label" style="margin-top:14px">成员</div>' + r.members.map(m =>
-        `<div class="list-row">${avatarHTML(Object.assign({ online: !!m.online }, m), 32)}<div class="grow"><b>${esc(m.name)}</b>
+        `<div class="list-row">${avatarHTML(Object.assign({ online: !!m.online }, m), 40)}<div class="grow"><b>${esc(m.name)}</b>
          <span class="hint">${m.online ? '在线' : '离线'}</span></div></div>`).join('');
     }
     if ((r.canvases || []).length) {
@@ -912,7 +959,7 @@ async function showSettings() {
   const renderIdentities = () => {
     const list = B.cfg.identities && B.cfg.identities.length ? B.cfg.identities : [identity];
     $('#setIdentities', body).innerHTML = list.map((idn, i) => `
-      <div class="list-row">${avatarHTML({ name: idn.name, color: idn.color, avatarId: idn.avatarId, avatarFileId: idn.avatarFileId, online: true }, 34)}
+      <div class="list-row">${avatarHTML({ name: idn.name, color: idn.color, avatarId: idn.avatarId, avatarFileId: idn.avatarFileId, online: true }, 44)}
         <div class="grow"><b>${esc(idn.name)}${i === (B.cfg.activeIdentity || 0) ? '<span class="tag">当前</span>' : ''}</b></div>
         ${i !== (B.cfg.activeIdentity || 0) ? `<button class="btn small" data-switch-id="${i}">切换</button>` : ''}</div>`).join('');
     $$('[data-switch-id]', body).forEach(b => b.onclick = async () => {
@@ -991,7 +1038,7 @@ async function editMyIdentity() {
     <label class="fld">名字<input id="eiName" maxlength="24" value="${esc(B.me ? B.me.name : identity.name)}"></label>
     <label class="fld">专属颜色<div class="color-row" id="eiColors"></div></label>
     <label class="fld">动态头像<div class="avatar-grid" id="eiAvatars"></div></label>
-    <div class="path-row"><button class="btn" id="eiUpload">上传动态头像</button><span class="hint" id="eiHint">GIF / 动态 WebP / APNG / 短 MP4，≤2MB</span></div>
+    <div class="path-row"><button class="btn" id="eiUpload">上传动态头像</button><span class="hint" id="eiHint">GIF / 动态 WebP / APNG / 短 MP4，≤5MB、≤10 秒</span></div>
     <input type="file" id="eiFile" accept="image/gif,image/webp,image/png,video/mp4" class="hidden">
     <div class="modal-actions"><button class="btn" id="eiCancel">取消</button><button class="btn primary" id="eiOk">保存</button></div>`);
   const render = () => {
@@ -1003,10 +1050,11 @@ async function editMyIdentity() {
   };
   render();
   $('#eiUpload', c).onclick = () => $('#eiFile', c).click();
-  $('#eiFile', c).onchange = (e) => {
+  $('#eiFile', c).onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
-    if (f.size > 2 * 1024 * 1024) { toast('头像文件超过 2MB，换个小点的'); return; }
+    const err = await checkAvatarFile(f);
+    if (err) { toast(err); return; }
     avatarFile = f; $('#eiHint', c).textContent = '已选：' + f.name; render();
   };
   $('#eiCancel', c).onclick = closeModal;
@@ -1100,7 +1148,7 @@ function renderWatchMembers() {
   if (!el || !B.watch) return;
   el.innerHTML = (B.watch.members || []).map(id => {
     const m = memberById(id) || { name: '成员', online: true };
-    return `<span class="watch-member">${avatarHTML(Object.assign({}, m, { online: true }), 34)}${esc(m.name)}${id === B.watch.hostId ? '<span class="tag admin">房主</span>' : ''}</span>`;
+    return `<span class="watch-member">${avatarHTML(Object.assign({}, m, { online: true }), 42)}${esc(m.name)}${id === B.watch.hostId ? '<span class="tag admin">房主</span>' : ''}</span>`;
   }).join('');
 }
 function updateWatchBar() {
@@ -1136,6 +1184,7 @@ function showHelp() {
     <span>微移</span><span>方向键（Shift 加大步）</span>
     <span>选择 / 抓手 / 便签 / 文字 / 分组框</span><span>V / H / N / T / F</span>
     <span>全屏预览</span><span>双击卡片</span>
+    <span>全屏沉浸（藏侧栏顶栏）</span><span>F11 / 顶栏「全屏」，Esc 退出</span>
     <span>下载原文件</span><span>右键卡片，或拖卡片标题出软件</span>
     <span>这张速查表</span><span>?</span>
   </div><p class="hint" style="margin-top:16px">视频卡默认静音预览，点开才出声；一起看时房主控制进度。</p>`);
@@ -1164,10 +1213,11 @@ function bindChrome() {
   $('#obBack2').onclick = () => obStep(2);
   $('#obTo3').onclick = () => { if (!$('#obName').value.trim()) return obError('先填个名字吧'); obStep(3); };
   $('#obUploadAvatar').onclick = () => $('#obAvatarFile').click();
-  $('#obAvatarFile').onchange = (e) => {
+  $('#obAvatarFile').onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
-    if (f.size > 2 * 1024 * 1024) return obError('头像文件超过 2MB，换个小点的');
+    const err = await checkAvatarFile(f);
+    if (err) return obError(err);
     B.pendingAvatarFile = f;
     $('#obAvatarHint').textContent = '已选：' + f.name;
     renderObPickers();
@@ -1246,6 +1296,9 @@ function bindChrome() {
   $('#btnOplog').onclick = showOplog;
   $('#btnStorage').onclick = showStorage;
   $('#btnHelp').onclick = showHelp;
+  $('#btnFullscreen').onclick = toggleImmersive;
+  $('#exitImmersive').onclick = () => setImmersive(false);
+  $$('#toolbar button[data-tool="fullscreen"]').forEach(b => b.innerHTML = ICONS.expand);
   $('#drawerClose').onclick = () => $('#drawer').classList.add('hidden');
   $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
   $('#btnBookmarks').onclick = (e) => window.Canvas && Canvas.bookmarkMenu(e);
@@ -1255,6 +1308,7 @@ function bindChrome() {
     if (data.type === 'cache-fallback') toast('原来的缓存文件夹找不到了，已自动切回默认位置：' + data.cacheDir);
     if (data.type === 'download-progress') window.Canvas && Canvas.onDownloadProgress(data);
     if (data.type === 'host-autostart' && !data.ok) toast('主机服务自动启动失败：' + (data.error || ''));
+    if (data.type === 'fullscreen') setImmersive(!!data.on, true);
   });
 }
 

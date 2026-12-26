@@ -18,5 +18,6 @@ contextBridge.exposeInMainWorld('boundless', {
   copyImage: (opts) => ipcRenderer.invoke('clipboard:image', opts),
   setAutoStart: (on) => ipcRenderer.invoke('autostart:set', on),
   setBadge: (on) => ipcRenderer.invoke('tray:badge', on),
+  setFullscreen: (on) => ipcRenderer.invoke('fullscreen:set', on),
   onEvent: (cb) => ipcRenderer.on('boundless:event', (e, data) => cb(data)),
 });

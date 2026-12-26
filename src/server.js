@@ -1055,16 +1055,31 @@ function createHost(options = {}) {
   }
 
   async function apiTrashPurge(res, body) {
-    if (body.id) {
-      const before = trash.length;
-      trash = trash.filter((t) => t.id !== body.id);
-      if (trash.length === before) return sendError(res, 404, '回收站里没有这一项');
-    } else {
+    // 一键清空（不带 id）：只有空间管理员能做，清空后不可恢复
+    if (!body.id) {
+      if (!isSpaceAdmin(body.actorId)) {
+        return sendError(res, 403, '只有空间管理员能一键清空回收站');
+      }
+      const purged = trash.length;
       trash = [];
+      await persistTrash();
+      logOp({ action: 'trash.purgeAll', actorId: body.actorId, count: purged });
+      return sendJson(res, 200, { ok: true, purged });
     }
+    // 单条彻底删除：空间管理员 / 该画布管理员 / 删除者本人
+    const entry = trash.find((t) => t.id === body.id);
+    if (!entry) return sendError(res, 404, '回收站里没有这一项');
+    const ownerCanvas = entry.kind === 'canvas' ? entry.canvas : canvases.get(entry.canvasId);
+    const allowed = isSpaceAdmin(body.actorId)
+      || (ownerCanvas && isCanvasAdmin(ownerCanvas, body.actorId))
+      || (entry.deletedBy && entry.deletedBy === body.actorId);
+    if (!allowed) {
+      return sendError(res, 403, '只有画布管理员、空间管理员或删除者本人能彻底删除这一项');
+    }
+    trash = trash.filter((t) => t.id !== body.id);
     await persistTrash();
-    logOp({ action: 'trash.purge', actorId: body.actorId, id: body.id || null });
-    return sendJson(res, 200, { ok: true });
+    logOp({ action: 'trash.purge', actorId: body.actorId, id: body.id });
+    return sendJson(res, 200, { ok: true, purged: 1 });
   }
 
   // ---------- 导出 / 备份 / 空间设置 ----------

@@ -285,7 +285,7 @@
         if (body) { body.style.outline = `2.5px solid ${m.color || '#888'}`; body.style.outlineOffset = '1px'; }
         const slot = $('.remote-slot', el);
         if (slot) slot.innerHTML = `<div class="remote-label" style="background:${esc(m.color || '#888')}">
-          ${B.avatarHTML(Object.assign({}, m, { online: true }), 20)}${esc(m.name)}</div>`;
+          ${B.avatarHTML(Object.assign({}, m, { online: true }), 26)}${esc(m.name)}</div>`;
       }
     }
   }
@@ -1006,9 +1006,15 @@
     return /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.target.isContentEditable;
   }
   function onKeyDown(e) {
+    if (e.key === 'F11') { e.preventDefault(); B.toggleImmersive(); return; }
     if (e.key === 'Escape') {
+      const overlayOpen = !$('#preview').classList.contains('hidden')
+        || !$('#watchRoom').classList.contains('hidden')
+        || !$('#modal').classList.contains('hidden')
+        || !$('#drawer').classList.contains('hidden');
       closePreview(); B.closeModal(); B.hideContextMenu();
       $('#drawer').classList.add('hidden');
+      if (!overlayOpen && B.immersive) B.setImmersive(false);
       return;
     }
     if (isTyping(e) || !B.canvas || $('#app').classList.contains('hidden')) return;
@@ -1121,6 +1127,7 @@
       else if (tool === 'note') newNote(null, 'note');
       else if (tool === 'text') newNote(null, 'text');
       else if (tool === 'frame') newFrame(null);
+      else if (tool === 'fullscreen') B.toggleImmersive();
       else setTool(tool);
     });
     $('#zoomIn').onclick = () => zoomCenter(1.2);

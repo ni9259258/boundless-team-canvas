@@ -31,10 +31,11 @@ The first person who creates a space becomes the **host**: their PC stores the f
 - **Zero-config joining** — hosts are auto-discovered on the LAN (UDP broadcast); teammates just type a name and pick a color/avatar. No passwords.
 - **Infinite canvas, many rooms** — multiple projects and canvases; each canvas is its own sync room, so a big team doesn't flood each other.
 - **Original files, always** — uploads are stored as-is with hash de-duplication; downloads return the exact original bytes and filename. Video streams with Range support for smooth seeking.
-- **Presence** — animated avatars, name + color identity, live selection outlines showing who has what selected.
+- **Presence** — animated avatars (upload GIF/WebP/APNG/short MP4, ≤5 MB, ≤10 s), name + color identity, live selection outlines showing who has what selected.
+- **Fullscreen immersive mode** — F11 or the top-bar Fullscreen button hides the sidebar and top bar, leaving only the canvas; Esc or the floating button exits.
 - **Watch together** — invite teammates into a watch room; play/pause/seek stay in sync with the host of the room.
 - **Organize** — frames, bookmarks, an asset library, full-text + pinyin-initial search across canvases, cards, assets and members.
-- **Safety nets** — trash with restore, operation log, one-click canvas export as a zip (originals + canvas data), and scheduled/manual backup of the whole data folder to a second location.
+- **Safety nets** — trash with restore (space admins can empty it in one click; emptying is irreversible), operation log, one-click canvas export as a zip (originals + canvas data), and scheduled/manual backup of the whole data folder to a second location.
 - **Install ≠ data** — the app, the host data folder and the local cache are separate. Reinstalling or uninstalling the app does not delete your space data.
 
 ## Quick start
@@ -99,4 +100,4 @@ Zero runtime dependencies: the server uses only Node built-ins (http/net/dgram/c
 
 ## App icon variants
 
-The default icon is the author's original artwork on white. Three `.ico` variants ship with every release (also in `assets/icons/`): `boundless-white.ico` (white background, default), `boundless-black-transparent.ico` (black line art, transparent), `boundless-white-transparent.ico` (white line art, transparent — used inside the dark UI). To change the desktop shortcut icon on Windows: right-click the shortcut → Properties → Change Icon → Browse → pick the `.ico` file → OK.
+The default icon is the author's original artwork on white, shown directly by `Boundless.exe` and its shortcuts. Three `.ico` variants are installed into the `resources\icons\` folder inside the install directory (also attached to every release and in `assets/icons/` in the repo): `boundless-white.ico` (white background, default), `boundless-black-transparent.ico` (black line art, transparent), `boundless-white-transparent.ico` (white line art, transparent — used inside the dark UI). To change the desktop shortcut icon on Windows: right-click the shortcut → Properties → Change Icon → Browse → open the `resources\icons` folder in the install directory → pick the `.ico` file → OK. (Portable zip: `resources\app\assets\icons` in the extracted folder.)

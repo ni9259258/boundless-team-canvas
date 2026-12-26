@@ -142,6 +142,8 @@ function createWindow() {
     if (!quitting) { e.preventDefault(); win.hide(); } // 最小化到托盘，主机保持在线
   });
   win.on('show', () => setBadge(false));
+  win.on('enter-full-screen', () => sendEvent({ type: 'fullscreen', on: true }));
+  win.on('leave-full-screen', () => sendEvent({ type: 'fullscreen', on: false }));
 }
 function createTray() {
   tray = new Tray(appIcon().resize({ width: 32, height: 32 }));
@@ -440,6 +442,10 @@ function registerIpc() {
     return { ok: true, autoStart: config.autoStart };
   });
   ipcMain.handle('tray:badge', (e, on) => { setBadge(!!on); return { ok: true }; });
+  ipcMain.handle('fullscreen:set', (e, on) => {
+    if (win && !win.isDestroyed()) win.setFullScreen(!!on);
+    return { ok: true, fullscreen: !!(win && win.isFullScreen()) };
+  });
 }
 
 /* ---------------- 启动 ---------------- */

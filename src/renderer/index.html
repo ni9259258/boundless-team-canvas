@@ -30,7 +30,7 @@
       <label class="fld">专属颜色<div id="obColors" class="color-row"></div></label>
       <label class="fld">动态头像<div id="obAvatars" class="avatar-grid"></div></label>
       <div class="path-row"><button class="btn" id="obUploadAvatar">上传自己的动态头像</button>
-        <span class="hint" id="obAvatarHint">支持 GIF / 动态 WebP / APNG / 短 MP4，≤2MB</span></div>
+        <span class="hint" id="obAvatarHint">支持 GIF / 动态 WebP / APNG / 短 MP4，≤5MB、≤10 秒</span></div>
       <input type="file" id="obAvatarFile" accept="image/gif,image/webp,image/png,video/mp4" class="hidden">
       <div class="ob-actions"><button class="btn" id="obBack1">上一步</button><button class="btn primary" id="obTo3">下一步</button></div>
     </section>
@@ -107,6 +107,7 @@
         <button class="btn small" id="btnTrash">回收站</button>
         <button class="btn small" id="btnOplog">操作记录</button>
         <button class="btn small" id="btnStorage">存储</button>
+        <button class="btn small" id="btnFullscreen" title="全屏沉浸模式（F11），隐藏侧栏和顶栏">全屏</button>
         <button class="btn small" id="btnHelp" title="快捷键（?）">?</button>
       </div>
     </header>
@@ -133,8 +134,10 @@
         <button data-tool="text" title="文字 T"></button>
         <button data-tool="frame" title="分组框 F"></button>
         <button data-tool="upload" title="上传文件"></button>
+        <button data-tool="fullscreen" title="全屏沉浸模式 F11（Esc 退出）"></button>
       </div>
       <div id="uploadQueue" class="hidden"></div>
+      <button id="exitImmersive" class="hidden" title="退出全屏（Esc）">退出全屏</button>
     </div>
   </main>
 </div>
