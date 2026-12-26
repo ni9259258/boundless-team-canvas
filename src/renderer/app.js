@@ -23,7 +23,7 @@ const ICONS = {
 };
 
 const B = {
-  cfg: null, hostname: '', appVersion: '1.0.1',
+  cfg: null, hostname: '', appVersion: '1.0.2',
   space: null,           // {host,port,spaceName,memberId,isHost}
   me: null, members: [], projects: [], canvases: [], assets: [],
   canvas: null,          // 当前画布完整数据
@@ -713,11 +713,11 @@ async function makeAndUploadThumb(file, fileId, kind) {
     if (kind === 'image' && previewableOf(file, kind)) {
       const bmp = await createImageBitmap(file);
       w = bmp.width; h = bmp.height;
-      const scale = Math.min(1, 640 / Math.max(w, h));
+      const scale = Math.min(1, 1600 / Math.max(w, h));
       const cv = document.createElement('canvas');
       cv.width = Math.max(1, Math.round(w * scale)); cv.height = Math.max(1, Math.round(h * scale));
       cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
-      blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.82));
+      blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.88));
     } else if (kind === 'video') {
       const url = URL.createObjectURL(file);
       const v = document.createElement('video');
@@ -727,11 +727,11 @@ async function makeAndUploadThumb(file, fileId, kind) {
       v.currentTime = Math.min(0.1, (v.duration || 1) / 2);
       await new Promise(res => { v.onseeked = res; setTimeout(res, 3000); });
       if (w && h) {
-        const scale = Math.min(1, 640 / Math.max(w, h));
+        const scale = Math.min(1, 1600 / Math.max(w, h));
         const cv = document.createElement('canvas');
         cv.width = Math.round(w * scale); cv.height = Math.round(h * scale);
         cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
-        blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.82));
+        blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.88));
       }
       URL.revokeObjectURL(url);
     } else if (kind === 'audio') {

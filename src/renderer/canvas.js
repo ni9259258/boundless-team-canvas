@@ -194,6 +194,7 @@
         <div class="resize-handle"></div>
         <div class="remote-slot"></div>`;
       const thumb = $('.card-thumb', el);
+      if (thumb) thumb.onload = () => cullAndPlay();
       if (thumb) thumb.onerror = () => {
         if (!thumb.dataset.fb) { thumb.dataset.fb = '1'; thumb.src = B.fileUrl(thumb.dataset.file); }
       };
@@ -238,6 +239,24 @@
     positionSelToolbar();
     renderRemoteSelects();
   }
+  /* 图片渐进加载：缩略图占位，卡片显示尺寸超过缩略图分辨率时换原文件（只换视口内大卡）。 */
+  function maybeUpgradeImage(card, el) {
+    if (card.kind !== 'image' || !card.fileId) return;
+    const img = el.querySelector('.card-thumb');
+    if (!img || img.dataset.full) return;
+    const meta = B.metaOf(card);
+    const origLongest = Math.max(meta.width || 0, meta.height || 0);
+    const thumbLongest = Math.max(img.naturalWidth || 0, img.naturalHeight || 0);
+    if (!thumbLongest) return; // 缩略图还没加载完，onload 后再判
+    if (origLongest && origLongest <= thumbLongest) return; // 原图不比缩略图大
+    const displayLongest = Math.max(card.w, card.h) * C.scale * (window.devicePixelRatio || 1);
+    if (displayLongest <= thumbLongest * 1.1) return;
+    img.dataset.full = '1';
+    const full = new Image();
+    full.onload = () => { img.src = full.src; };
+    full.onerror = () => { delete img.dataset.full; };
+    full.src = B.fileUrl(card.fileId);
+  }
   /* 视口裁剪：只显示视口内（含边距）卡片；视频可见/悬停静音播放，滚出暂停。 */
   function cullAndPlay() {
     if (!B.canvas) return;
@@ -248,6 +267,7 @@
       if (!el) continue;
       const visible = card.x + card.w > vr.x && card.x < vr.x + vr.w && card.y + card.h > vr.y && card.y < vr.y + vr.h;
       el.style.display = visible ? '' : 'none';
+      if (visible) maybeUpgradeImage(card, el);
       const v = el.querySelector('video');
       if (v) {
         const canPlay = visible && (C.hoverCard === card.id || playing < 6) &&
