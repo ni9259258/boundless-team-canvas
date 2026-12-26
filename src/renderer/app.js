@@ -552,7 +552,7 @@ async function refreshMembers() {
 function renderOnline() {
   const online = B.members.filter(m => m.online);
   const show = online.slice(0, 8);
-  $('#onlineAvatars').innerHTML = show.map(m => avatarHTML(m, 48)).join('') +
+  $('#onlineAvatars').innerHTML = show.map(m => avatarHTML(m, 60)).join('') +
     (online.length > 8 ? `<span class="online-more">+${online.length - 8}</span>` : '');
   $$('#onlineAvatars video[data-offline]').forEach(v => v.pause());
 }
@@ -561,7 +561,7 @@ function renderMembers() {
   const sorted = B.members.slice().sort((a, b) => (b.online - a.online) || String(a.name).localeCompare(String(b.name), 'zh'));
   $('#memberList').innerHTML = sorted.map(m => `
     <div class="member-row">
-      ${avatarHTML(m, 56)}
+      ${avatarHTML(m, 64)}
       <div class="who"><b>${esc(m.name)}${m.isSpaceAdmin ? '<span class="tag admin">空间管理员</span>' : ''}${B.me && m.id === B.me.id ? '<span class="tag">我</span>' : ''}</b>
       <span class="hint">${m.online ? '在线' : '离线 · 最后上线 ' + fmtTime(m.lastSeen)}</span></div>
       <span class="dot" style="background:${esc(m.color || '#888')}"></span>
@@ -598,7 +598,7 @@ async function memberAdmin(action, m, value) {
 function renderMeChip() {
   if (!B.me) return;
   const me = Object.assign({ online: true }, B.me);
-  $('#meChip').innerHTML = `${avatarHTML(me, 56)}<div style="min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(B.me.name)}</b>
+  $('#meChip').innerHTML = `${avatarHTML(me, 72)}<div style="min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(B.me.name)}</b>
     <span class="hint">${isSpaceAdmin() ? '空间管理员' : '成员'} · 点这里改身份</span></div>`;
 }
 
@@ -905,7 +905,7 @@ async function showSearch(q) {
     }
     if ((r.members || []).length) {
       html += '<div class="side-label" style="margin-top:14px">成员</div>' + r.members.map(m =>
-        `<div class="list-row">${avatarHTML(Object.assign({ online: !!m.online }, m), 48)}<div class="grow"><b>${esc(m.name)}</b>
+        `<div class="list-row">${avatarHTML(Object.assign({ online: !!m.online }, m), 56)}<div class="grow"><b>${esc(m.name)}</b>
          <span class="hint">${m.online ? '在线' : '离线'}</span></div></div>`).join('');
     }
     if ((r.canvases || []).length) {
@@ -959,7 +959,7 @@ async function showSettings() {
   const renderIdentities = () => {
     const list = B.cfg.identities && B.cfg.identities.length ? B.cfg.identities : [identity];
     $('#setIdentities', body).innerHTML = list.map((idn, i) => `
-      <div class="list-row">${avatarHTML({ name: idn.name, color: idn.color, avatarId: idn.avatarId, avatarFileId: idn.avatarFileId, online: true }, 52)}
+      <div class="list-row">${avatarHTML({ name: idn.name, color: idn.color, avatarId: idn.avatarId, avatarFileId: idn.avatarFileId, online: true }, 64)}
         <div class="grow"><b>${esc(idn.name)}${i === (B.cfg.activeIdentity || 0) ? '<span class="tag">当前</span>' : ''}</b></div>
         ${i !== (B.cfg.activeIdentity || 0) ? `<button class="btn small" data-switch-id="${i}">切换</button>` : ''}</div>`).join('');
     $$('[data-switch-id]', body).forEach(b => b.onclick = async () => {
@@ -1148,7 +1148,7 @@ function renderWatchMembers() {
   if (!el || !B.watch) return;
   el.innerHTML = (B.watch.members || []).map(id => {
     const m = memberById(id) || { name: '成员', online: true };
-    return `<span class="watch-member">${avatarHTML(Object.assign({}, m, { online: true }), 48)}${esc(m.name)}${id === B.watch.hostId ? '<span class="tag admin">房主</span>' : ''}</span>`;
+    return `<span class="watch-member">${avatarHTML(Object.assign({}, m, { online: true }), 56)}${esc(m.name)}${id === B.watch.hostId ? '<span class="tag admin">房主</span>' : ''}</span>`;
   }).join('');
 }
 function updateWatchBar() {
