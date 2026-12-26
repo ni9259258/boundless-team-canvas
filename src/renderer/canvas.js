@@ -239,18 +239,12 @@
     positionSelToolbar();
     renderRemoteSelects();
   }
-  /* 图片渐进加载：缩略图占位，卡片显示尺寸超过缩略图分辨率时换原文件（只换视口内大卡）。 */
+  /* 图片最高清：缩略图只作占位，卡片进视口即自动加载原文件显示（GIF 原图可动）。
+     视口外卡片被裁剪不加载，进视口再拉，避免一次拉爆。 */
   function maybeUpgradeImage(card, el) {
     if (card.kind !== 'image' || !card.fileId) return;
     const img = el.querySelector('.card-thumb');
     if (!img || img.dataset.full) return;
-    const meta = B.metaOf(card);
-    const origLongest = Math.max(meta.width || 0, meta.height || 0);
-    const thumbLongest = Math.max(img.naturalWidth || 0, img.naturalHeight || 0);
-    if (!thumbLongest) return; // 缩略图还没加载完，onload 后再判
-    if (origLongest && origLongest <= thumbLongest) return; // 原图不比缩略图大
-    const displayLongest = Math.max(card.w, card.h) * C.scale * (window.devicePixelRatio || 1);
-    if (displayLongest <= thumbLongest * 1.1) return;
     img.dataset.full = '1';
     const full = new Image();
     full.onload = () => { img.src = full.src; };
