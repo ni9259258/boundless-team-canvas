@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-installer/
+*.zip
+SHA256SUMS.txt
+*.log
+.DS_Store
+Thumbs.db
+# Local runtime data / caches must never be committed
+boundless-data/
+cache/
+*.tmp

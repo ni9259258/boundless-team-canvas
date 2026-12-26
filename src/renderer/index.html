@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' http: data: blob:; media-src http: blob:; connect-src http: ws:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Boundless 团队无限画布</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- 首次引导 / 创建 / 加入 -->
+<div id="onboard" class="onboard hidden">
+  <div class="onboard-card">
+    <div class="logo-row"><div class="logo-mark" id="logoMark"></div>
+      <div><div class="logo-name">Boundless</div><div class="logo-sub">团队无限画布 · 数据不出公司</div></div>
+    </div>
+    <div class="steps"><span data-step="1" class="on">1 缓存位置</span><span data-step="2">2 你的身份</span><span data-step="3">3 创建 / 加入空间</span></div>
+
+    <section id="obStep1" class="ob-step">
+      <h3>缓存和下载放哪？</h3>
+      <p class="hint">缩略图、预览缓存和下载的原文件放这里，跟软件安装位置分开，随时能在设置里改。</p>
+      <div class="path-row"><input id="obCacheDir" readonly><button class="btn" id="obPickCache">选择文件夹</button></div>
+      <div class="ob-actions"><button class="btn primary" id="obTo2">下一步</button></div>
+    </section>
+
+    <section id="obStep2" class="ob-step hidden">
+      <h3>你是谁？</h3>
+      <p class="hint">不用密码，名字就是身份。同事靠名字、颜色和动态头像认你。</p>
+      <label class="fld">名字<input id="obName" maxlength="24" placeholder="比如：小王"></label>
+      <label class="fld">专属颜色<div id="obColors" class="color-row"></div></label>
+      <label class="fld">动态头像<div id="obAvatars" class="avatar-grid"></div></label>
+      <div class="path-row"><button class="btn" id="obUploadAvatar">上传自己的动态头像</button>
+        <span class="hint" id="obAvatarHint">支持 GIF / 动态 WebP / APNG / 短 MP4，≤2MB</span></div>
+      <input type="file" id="obAvatarFile" accept="image/gif,image/webp,image/png,video/mp4" class="hidden">
+      <div class="ob-actions"><button class="btn" id="obBack1">上一步</button><button class="btn primary" id="obTo3">下一步</button></div>
+    </section>
+
+    <section id="obStep3" class="ob-step hidden">
+      <div class="join-grid">
+        <div class="join-box">
+          <h3>创建团队空间</h3>
+          <p class="hint">这台电脑成为主机，数据存在你选的文件夹里。建议选基本不关机的电脑。</p>
+          <label class="fld">空间名<input id="obSpaceName" maxlength="30" placeholder="比如：美术组画布"></label>
+          <label class="fld">数据文件夹</label>
+          <div class="path-row"><input id="obDataDir" readonly placeholder="还没选"><button class="btn" id="obPickData">选择</button></div>
+          <p class="hint">选一个已有空间数据文件夹 = 接管那个空间。</p>
+          <button class="btn primary block" id="obCreate">创建并进入</button>
+        </div>
+        <div class="join-box">
+          <h3>加入已有空间</h3>
+          <div class="row-between"><span class="hint">同网段自动发现：</span><button class="btn small" id="obDiscover">重新查找</button></div>
+          <div id="obHosts" class="host-list"><div class="hint">正在查找…</div></div>
+          <label class="fld">找不到？手动填主机 IP（可带端口）</label>
+          <div class="path-row"><input id="obManualIp" placeholder="192.168.1.10 或 192.168.1.10:52777"><button class="btn" id="obManualJoin">加入</button></div>
+        </div>
+      </div>
+      <div class="ob-actions"><button class="btn" id="obBack2">上一步</button><span class="hint" id="obError"></span></div>
+    </section>
+  </div>
+</div>
+
+<!-- 主界面 -->
+<div id="app" class="hidden">
+  <aside id="sidebar">
+    <div class="side-head">
+      <div class="logo-mark small" id="logoMark2"></div>
+      <div class="side-title"><div id="spaceName">空间</div><div id="connState" class="hint">连接中…</div></div>
+      <button class="icon-btn" id="btnSwitchSpace" title="切换 / 加入其他空间"></button>
+    </div>
+    <div class="side-search"><input id="globalSearch" placeholder="搜文件名 / 人名（支持拼音首字母）"></div>
+    <div class="side-tabs">
+      <button data-tab="canvases" class="on">画布</button>
+      <button data-tab="assets">资产库</button>
+      <button data-tab="members">成员</button>
+    </div>
+    <div id="tabCanvases" class="side-body">
+      <div class="row-between"><span class="side-label">项目 / 画布</span>
+        <span><button class="btn small" id="btnNewProject">+ 项目</button>
+        <button class="btn small" id="btnNewCanvas">+ 画布</button></span></div>
+      <label class="check-row"><input type="checkbox" id="showArchived"> 显示已归档</label>
+      <div id="canvasTree"></div>
+    </div>
+    <div id="tabAssets" class="side-body hidden">
+      <div class="row-between"><span class="side-label">资产库（拖进画布用）</span>
+        <button class="btn small" id="btnUploadAsset">上传资产</button></div>
+      <input id="assetSearch" placeholder="按名字搜资产（支持拼音）">
+      <div id="assetGrid" class="asset-grid"></div>
+      <input type="file" id="assetFile" multiple class="hidden">
+    </div>
+    <div id="tabMembers" class="side-body hidden">
+      <div class="row-between"><span class="side-label">成员</span><span class="hint" id="memberCount"></span></div>
+      <div id="memberList"></div>
+    </div>
+    <div class="side-foot">
+      <div id="meChip" class="me-chip" title="改我的名字 / 颜色 / 头像"></div>
+      <button class="icon-btn" id="btnSettings" title="设置"></button>
+    </div>
+  </aside>
+
+  <main id="main">
+    <header id="topbar">
+      <div id="canvasTitle">还没打开画布</div>
+      <div id="onlineAvatars" class="online-avatars"></div>
+      <div class="top-actions">
+        <button class="btn small" id="btnBookmarks">书签</button>
+        <button class="btn small" id="btnExport">导出</button>
+        <button class="btn small" id="btnTrash">回收站</button>
+        <button class="btn small" id="btnOplog">操作记录</button>
+        <button class="btn small" id="btnStorage">存储</button>
+        <button class="btn small" id="btnHelp" title="快捷键（?）">?</button>
+      </div>
+    </header>
+
+    <div id="viewport">
+      <div id="world">
+        <div id="frameLayer"></div>
+        <div id="cardLayer"></div>
+      </div>
+      <div id="marquee" class="hidden"></div>
+      <div id="emptyHint" class="hidden">双击空白新建 · 把文件拖进来 · Ctrl+V 粘贴图片</div>
+      <div id="selToolbar" class="sel-toolbar hidden"></div>
+      <div id="zoomBar">
+        <button id="zoomOut" title="缩小 Ctrl+-">−</button>
+        <button id="zoomPct" title="看全板 Ctrl+0">100%</button>
+        <button id="zoomIn" title="放大 Ctrl++">+</button>
+      </div>
+      <canvas id="minimap" width="180" height="120" title="小地图：点哪跳哪"></canvas>
+      <div id="toolbar">
+        <button data-tool="add" title="新建（双击空白也可以）">+</button>
+        <button data-tool="select" class="on" title="选择 V"></button>
+        <button data-tool="hand" title="抓手 H / 空格拖动"></button>
+        <button data-tool="note" title="便签 N"></button>
+        <button data-tool="text" title="文字 T"></button>
+        <button data-tool="frame" title="分组框 F"></button>
+        <button data-tool="upload" title="上传文件"></button>
+      </div>
+      <div id="uploadQueue" class="hidden"></div>
+    </div>
+  </main>
+</div>
+
+<!-- 通用抽屉面板 -->
+<div id="drawer" class="hidden"><div class="drawer-head"><span id="drawerTitle"></span>
+  <button class="icon-btn" id="drawerClose">✕</button></div><div id="drawerBody"></div></div>
+
+<!-- 预览 / 一起看 -->
+<div id="preview" class="overlay hidden"></div>
+<div id="watchRoom" class="overlay hidden"></div>
+
+<div id="contextMenu" class="context-menu hidden"></div>
+<div id="modal" class="overlay hidden"><div class="modal-card" id="modalCard"></div></div>
+<div id="toasts"></div>
+
+<input type="file" id="filePicker" multiple class="hidden">
+<input type="file" id="folderPicker" webkitdirectory class="hidden">
+
+<script src="logo-data.js"></script>
+<script src="avatars.js"></script>
+<script src="app.js"></script>
+<script src="canvas.js"></script>
+</body>
+</html>
