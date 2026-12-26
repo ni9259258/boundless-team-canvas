@@ -285,7 +285,7 @@
         if (body) { body.style.outline = `2.5px solid ${m.color || '#888'}`; body.style.outlineOffset = '1px'; }
         const slot = $('.remote-slot', el);
         if (slot) slot.innerHTML = `<div class="remote-label" style="background:${esc(m.color || '#888')}">
-          ${B.avatarHTML(Object.assign({}, m, { online: true }), 40)}${esc(m.name)}</div>`;
+          ${B.avatarHTML(Object.assign({}, m, { online: true }), 20)}${esc(m.name)}</div>`;
       }
     }
   }
