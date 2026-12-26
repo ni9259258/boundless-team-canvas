@@ -1,0 +1,87 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check
+        run: npm run check
+
+      - name: Simulation test
+        timeout-minutes: 10
+        run: npm test
+
+      - name: Decode binary assets (icons/logo stored as base64 text)
+        shell: pwsh
+        run: |
+          function Decode($src,$dst){ [IO.File]::WriteAllBytes($dst,[Convert]::FromBase64String((Get-Content $src -Raw))) }
+          Decode build/icon.ico.b64 build/icon.ico
+          Get-ChildItem assets/icons/*.ico.b64 | ForEach-Object { Decode $_.FullName ($_.FullName -replace '\.b64$','') }
+          Decode assets/logo.png.b64 logo.png
+          Decode assets/how-to-use.png.b64 how-to-use.png
+
+      - name: Build NSIS installer (win32 x64)
+        run: npm run dist:win
+
+      - name: Build portable zip (win32 x64)
+        shell: pwsh
+        run: |
+          npm run pack:win
+          Compress-Archive -Path dist/Boundless-win32-x64 -DestinationPath boundless-win32-x64.zip
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $lines = @()
+          $setup = (Get-ChildItem dist-installer/Boundless-Setup-*.exe).FullName
+          foreach ($f in @($setup, "boundless-win32-x64.zip")) {
+            $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            $lines += "$hash  $(Split-Path $f -Leaf)"
+          }
+          $lines | Out-File -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: boundless-windows
+          path: |
+            dist-installer/Boundless-Setup-*.exe
+            boundless-win32-x64.zip
+            SHA256SUMS.txt
+            assets/icons/*.ico
+
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-installer/Boundless-Setup-*.exe
+            boundless-win32-x64.zip
+            SHA256SUMS.txt
+            assets/icons/*.ico
+            logo.png
+            how-to-use.png
+          generate_release_notes: true
