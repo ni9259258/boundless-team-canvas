@@ -33,6 +33,8 @@
     vp().style.backgroundPosition = `${C.tx}px ${C.ty}px`;
     vp().style.backgroundSize = `${26 * C.scale}px ${26 * C.scale}px`;
     $('#zoomPct').textContent = Math.round(C.scale * 100) + '%';
+    // 缩放把手反缩放：屏幕上保持约 14px，画布缩小时也抓得住
+    vp().style.setProperty('--rh', Math.min(56, Math.max(8, 14 / C.scale)) + 'px');
     cullAndPlay();
     drawMinimap();
     positionSelToolbar();
@@ -207,7 +209,10 @@
         ${['nw','n','ne','e','se','s','sw','w'].map(d => `<div class="resize-handle rh-${d}" data-dir="${d}"></div>`).join('')}
         <div class="remote-slot"></div>`;
       const thumb = $('.card-thumb', el);
-      if (thumb) thumb.onload = () => cullAndPlay(); // 缩略图真实像素已知后按需换原图
+      if (thumb) thumb.onload = () => { // 合并多次 onload，避免每张图全板扫描
+        clearTimeout(C.thumbScanTimer);
+        C.thumbScanTimer = setTimeout(() => cullAndPlay(), 120);
+      };
       if (thumb) thumb.onerror = () => {
         if (!thumb.dataset.fb) {
           thumb.dataset.fb = '1';
@@ -375,7 +380,7 @@
       else if (card.kind === 'image') releaseFullImage(el.querySelector('.card-thumb'));
       const v = el.querySelector('video');
       if (v) {
-        const canPlay = visible && C.playingVideos.has(card.id) &&
+        const canPlay = visible && C.playingVideos.has(card.id) && !document.hidden &&
           $('#watchRoom').classList.contains('hidden') && $('#preview').classList.contains('hidden');
         if (canPlay) { if (v.paused) v.play().catch(() => {}); playing++; }
         else if (!v.paused) v.pause();
@@ -486,19 +491,20 @@
     if (cards.length < 2) return;
     const box = bbox(cards);
     const sorted = cards.slice().sort((a, b) => a.x - b.x);
-    cards.forEach((card, i) => {
+    if (mode === 'distX') {
+      const totalW = sorted.reduce((s, c) => s + c.w, 0);
+      const gap = sorted.length > 1 ? (box.w - totalW) / (sorted.length - 1) : 0;
+      let x = box.x;
+      for (const c of sorted) { patchCard(c, { x: Math.round(x) }, true); x += c.w + gap; }
+      return;
+    }
+    cards.forEach((card) => {
       if (mode === 'left') patchCard(card, { x: box.x }, true);
       else if (mode === 'top') patchCard(card, { y: box.y }, true);
       else if (mode === 'sameH') {
         const h = Math.round(cards.reduce((s, c) => s + c.h, 0) / cards.length);
         patchCard(card, { w: Math.round(card.w * h / card.h), h }, true);
-      } else if (mode === 'distX') {
-        const totalW = sorted.reduce((s, c) => s + c.w, 0);
-        const gap = sorted.length > 1 ? (box.w - totalW) / (sorted.length - 1) : 0;
-        let x = box.x;
-        for (const c of sorted) { patchCard(c, { x: Math.round(x) }, true); x += c.w + gap; }
       }
-      void i;
     });
   }
   function tidyGrid() {
@@ -1216,6 +1222,8 @@
     el.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    document.addEventListener('visibilitychange', () => cullAndPlay());
     el.addEventListener('dblclick', onDblClick);
     el.addEventListener('contextmenu', onContextMenu);
     el.addEventListener('wheel', (e) => {
@@ -1292,10 +1300,18 @@
 
   window.Canvas = {
     init,
+    cullAndPlay,
     onCanvasChanged(preserveView) {
       if (!preserveView) { C.selected.clear(); C.selectedFrame = null; C.undoStack = []; }
-      for (const el of C.els.values()) el.remove();
+      for (const el of C.els.values()) {
+        el.querySelectorAll('video,audio').forEach(v => {
+          try { v.pause(); v.removeAttribute('src'); v.load(); } catch (_) {}
+        });
+        el.remove();
+      }
       C.els.clear();
+      C.playingVideos.clear();
+      C.fullQueue = []; C.fullQueued.clear();
       for (const el of C.frameEls.values()) el.remove();
       C.frameEls.clear();
       renderAll();

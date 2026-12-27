@@ -155,17 +155,17 @@ input:focus, textarea:focus { border-color: var(--accent); }
 .card .progress { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: rgba(255,255,255,.15); }
 .card .progress i { display: block; height: 100%; background: var(--accent); width: 0; }
 .card .up-label { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); background: rgba(20,21,25,.55); }
-.resize-handle { position: absolute; width: 14px; height: 14px; border-radius: 50%;
+.resize-handle { position: absolute; width: var(--rh, 14px); height: var(--rh, 14px); border-radius: 50%;
   background: #fff; border: 2px solid var(--accent); z-index: 5; display: none; }
 .card.selected .resize-handle { display: block; }
-.rh-nw { left: -7px; top: -7px; cursor: nwse-resize; }
-.rh-n { left: calc(50% - 7px); top: -7px; cursor: ns-resize; }
-.rh-ne { right: -7px; top: -7px; cursor: nesw-resize; }
-.rh-e { right: -7px; top: calc(50% - 7px); cursor: ew-resize; }
-.rh-se { right: -7px; bottom: -7px; cursor: nwse-resize; }
-.rh-s { left: calc(50% - 7px); bottom: -7px; cursor: ns-resize; }
-.rh-sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
-.rh-w { left: -7px; top: calc(50% - 7px); cursor: ew-resize; }
+.rh-nw { left: calc(var(--rh, 14px) / -2); top: calc(var(--rh, 14px) / -2); cursor: nwse-resize; }
+.rh-n { left: calc(50% - var(--rh, 14px) / 2); top: calc(var(--rh, 14px) / -2); cursor: ns-resize; }
+.rh-ne { right: calc(var(--rh, 14px) / -2); top: calc(var(--rh, 14px) / -2); cursor: nesw-resize; }
+.rh-e { right: calc(var(--rh, 14px) / -2); top: calc(50% - var(--rh, 14px) / 2); cursor: ew-resize; }
+.rh-se { right: calc(var(--rh, 14px) / -2); bottom: calc(var(--rh, 14px) / -2); cursor: nwse-resize; }
+.rh-s { left: calc(50% - var(--rh, 14px) / 2); bottom: calc(var(--rh, 14px) / -2); cursor: ns-resize; }
+.rh-sw { left: calc(var(--rh, 14px) / -2); bottom: calc(var(--rh, 14px) / -2); cursor: nesw-resize; }
+.rh-w { left: calc(var(--rh, 14px) / -2); top: calc(50% - var(--rh, 14px) / 2); cursor: ew-resize; }
 .remote-label { position: absolute; top: -52px; left: 0; display: flex; gap: 5px; align-items: center;
   padding: 2px 8px 2px 2px; border-radius: 999px; color: #fff; font-size: 12px; font-weight: 600; pointer-events: none; z-index: 6; }
 

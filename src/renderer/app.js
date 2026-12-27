@@ -148,7 +148,7 @@ function avatarHTML(member, size) {
     const url = fileUrl(fid);
     const fb = `onerror="B.avatarMediaError(this,'${online ? 1 : 0}')"`;
     inner = /\.(mp4|webm)$/i.test(member.avatarExt || '') || member.avatarKind === 'video'
-      ? `<video src="${url}" autoplay loop muted playsinline ${online ? '' : 'data-offline="1"'} ${fb}></video>`
+      ? `<video src="${url}" ${online ? 'autoplay' : ''} loop muted playsinline ${online ? '' : 'data-offline="1"'} ${fb}></video>`
       : `<img src="${url}" alt="" decoding="async" ${fb}>`;
   } else {
     const id = fid.startsWith('builtin:') ? fid.slice(8) : (member.avatarId || 'orbit');
@@ -157,6 +157,14 @@ function avatarHTML(member, size) {
   return `<span class="avatar ${online ? '' : 'offline'}" style="width:${size}px;height:${size}px" title="${esc(member.name)}">${inner}</span>`;
 }
 B.avatarHTML = avatarHTML;
+/* 头像媒体失败兜底走事件委托：内联 onerror 被 CSP script-src 'self' 拦截，
+   必须用捕获阶段委托才能真正触发。 */
+document.addEventListener('error', (e) => {
+  const el = e.target;
+  if (el && (el.tagName === 'IMG' || el.tagName === 'VIDEO') && el.closest && el.closest('.avatar')) {
+    B.avatarMediaError(el, el.dataset.offline ? '0' : '1');
+  }
+}, true);
 /* 头像媒体加载失败兜底：图片失败先按视频重试（扩展名/类型标错时），
    视频失败再按图片重试，都不行换内置头像，绝不留破图图标。 */
 B.avatarMediaError = function (el, onlineFlag) {
@@ -1158,6 +1166,7 @@ function onWatchRoom(room) {
     };
     v.onplay = v.onpause = v.onseeked = () => { if (isWatchHost()) sendWatchState(); updateWatchBar(); };
     v.ontimeupdate = updateWatchBar;
+    clearInterval(B.watchTimer);
     B.watchTimer = setInterval(() => { if (isWatchHost()) sendWatchState(); }, 3000);
   }
   renderWatchMembers();
@@ -1201,9 +1210,10 @@ function closeWatch() {
   clearInterval(B.watchTimer);
   const box = $('#watchRoom');
   box.classList.add('hidden'); box.innerHTML = '';
+  if (window.Canvas && Canvas.cullAndPlay) Canvas.cullAndPlay();
 }
 function pauseAllBoardVideos() {
-  $$('#cardLayer video').forEach(v => v.pause());
+  $$('#cardLayer video, #cardLayer audio').forEach(v => v.pause());
 }
 B.pauseAllBoardVideos = pauseAllBoardVideos;
 
