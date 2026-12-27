@@ -102,36 +102,57 @@ function createHost(options = {}) {
   let started = false;
 
   // ---------- 持久化：按文件串行、合并写入、临时文件+rename 原子替换 ----------
-  const persistState = new Map(); // key -> {path, getData, waiters, writing}
+  // 拖卡等高频 op 会在一秒内触发几十次 persistCanvas。写前先等一个
+  // 合并窗口，把窗口内的多次请求并成一次落盘；写入期间新到的请求也
+  // 同样合并，避免 Windows 上 write+rename 被杀毒软件逐次扫描拖垮
+  // 事件循环（CI 慢机器上曾把广播延迟顶爆）。flushPersists 可立即落盘。
+  const PERSIST_COALESCE_MS = 80;
+  const persistState = new Map(); // key -> {filePath, getData, waiters, writing, timer, runPromise}
   function persist(key, filePath, getData) {
     let entry = persistState.get(key);
     if (!entry) {
-      entry = { filePath, getData, waiters: [], writing: false };
+      entry = { filePath, getData, waiters: [], writing: false, timer: null, runPromise: null };
       persistState.set(key, entry);
     }
     entry.filePath = filePath;
     entry.getData = getData;
     return new Promise((resolve, reject) => {
       entry.waiters.push({ resolve, reject });
-      if (!entry.writing) runPersist(entry);
+      if (!entry.writing && !entry.timer) {
+        // 不 unref：启动期 await persist 时可能还没有其他句柄，
+        // unref 会让进程在落盘前直接退出
+        entry.timer = setTimeout(() => { entry.timer = null; startPersist(entry); },
+          PERSIST_COALESCE_MS);
+      }
     });
   }
-  async function runPersist(entry) {
+  function startPersist(entry) {
+    if (entry.writing) return entry.runPromise;
     entry.writing = true;
-    while (entry.waiters.length) {
-      const batch = entry.waiters.splice(0, entry.waiters.length);
-      const tmp = `${entry.filePath}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
-      try {
-        const text = JSON.stringify(entry.getData(), null, 2);
-        await fs.promises.writeFile(tmp, text, 'utf8');
-        await fs.promises.rename(tmp, entry.filePath);
-        for (const w of batch) w.resolve();
-      } catch (err) {
-        try { await fs.promises.unlink(tmp); } catch (_) {}
-        for (const w of batch) w.reject(err);
+    entry.runPromise = (async () => {
+      let firstBatch = true;
+      while (entry.waiters.length) {
+        if (!firstBatch) {
+          // 写入期间攒下的请求再合并一个窗口，别背靠背连写
+          await new Promise((r) => setTimeout(r, PERSIST_COALESCE_MS));
+        }
+        firstBatch = false;
+        const batch = entry.waiters.splice(0, entry.waiters.length);
+        const tmp = `${entry.filePath}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+        try {
+          const text = JSON.stringify(entry.getData(), null, 2);
+          await fs.promises.writeFile(tmp, text, 'utf8');
+          await fs.promises.rename(tmp, entry.filePath);
+          for (const w of batch) w.resolve();
+        } catch (err) {
+          try { await fs.promises.unlink(tmp); } catch (_) {}
+          for (const w of batch) w.reject(err);
+        }
       }
-    }
-    entry.writing = false;
+      entry.writing = false;
+      entry.runPromise = null;
+    })();
+    return entry.runPromise;
   }
   const persistSpace = () => persist('space', paths.space, () => space);
   const persistMembers = () => persist('members', paths.members, () => members);
@@ -143,9 +164,10 @@ function createHost(options = {}) {
     persist(`canvas:${canvas.id}`, path.join(paths.canvasesDir, `${canvas.id}.json`), () => canvas);
   async function flushPersists() {
     const jobs = [];
-    for (const [key, entry] of persistState) {
+    for (const entry of persistState.values()) {
+      if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
       if (entry.waiters.length || entry.writing) {
-        jobs.push(persist(key, entry.filePath, entry.getData).catch(() => {}));
+        jobs.push(startPersist(entry).catch(() => {}));
       }
     }
     await Promise.all(jobs);
@@ -1389,14 +1411,15 @@ function createHost(options = {}) {
       targetId: normalized.id || (normalized.card && normalized.card.id) ||
         (normalized.frame && normalized.frame.id) || (normalized.bookmark && normalized.bookmark.id) || null,
     });
-    // 落盘后才广播；同画布多次写入自动合并，广播顺序与到达顺序一致
+    // 先广播、后合并落盘。旧写法等 write+rename 完成才广播，Windows
+    // 主机上杀毒软件逐次扫描会让拖卡同步延迟随磁盘速度漂移，高频 op
+    // 时写入队列越积越长。落盘失败仍通知操作者；停机/备份走
+    // flushPersists 立即落盘，崩溃最多丢合并窗口内最后一小段 op。
+    broadcastRoom(canvas.id, {
+      t: 'op', canvasId: canvas.id, op: normalized,
+      actorId: client.memberId, opId: msg.opId != null ? msg.opId : null,
+    }, client);
     persistCanvas(canvas)
-      .then(() => {
-        broadcastRoom(canvas.id, {
-          t: 'op', canvasId: canvas.id, op: normalized,
-          actorId: client.memberId, opId: msg.opId != null ? msg.opId : null,
-        }, client);
-      })
       .catch(() => sendTo(client, { t: 'error', error: '保存失败，请稍后再试' }));
   }
 

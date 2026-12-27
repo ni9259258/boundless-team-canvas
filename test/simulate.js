@@ -12,6 +12,25 @@ const { WSClient } = require('../src/ws-client');
 const { initials } = require('../src/pinyin');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 轮询等条件成立（CI 慢机器上固定 sleep 不够、即时快照会误报）；
+// 超时返回 false，断言照样会失败——等的是回收完成，不是放宽标准。
+async function waitUntil(pred, timeoutMs = 15000, intervalMs = 100) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await pred()) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(intervalMs);
+  }
+}
+// 清理临时目录：Windows 上杀毒/句柄释放慢会 EBUSY，重试后仍失败只警告，
+// 不让清理问题掩盖测试本身的结论。
+function rmTempDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  } catch (err) {
+    console.log(`  警告：临时目录清理失败（不影响测试结论）${dir}: ${err.message}`);
+  }
+}
 let passCount = 0;
 let failCount = 0;
 function check(name, cond, detail) {
@@ -47,7 +66,7 @@ class TestClient {
     });
   }
   send(obj) { this.ws.send(obj); }
-  waitFor(pred, desc, timeout = 5000) {
+  waitFor(pred, desc, timeout = 15000) {
     const found = this.messages.find(pred);
     if (found) return Promise.resolve(found);
     return new Promise((resolve, reject) => {
@@ -240,11 +259,16 @@ async function main() {
       t: 'op', canvasId: canvas1.id, opId: 'add-trash-1',
       op: { kind: 'card.add', card: { id: 'card_trash_1', kind: 'note', text: '待清空', x: 0, y: 0, w: 200, h: 120 } },
     });
-    await sleep(200);
+    await clientB.waitFor(
+      (m) => m.t === 'op' && m.op.kind === 'card.add' && m.op.card.id === 'card_trash_1',
+      'B 收到待清空卡');
     clientA.send({ t: 'op', canvasId: canvas1.id, opId: 'del-trash-1', op: { kind: 'card.delete', id: 'card_trash_1' } });
-    await sleep(200);
-    const trashBeforeClear = (await api.get('/api/trash')).body;
-    const clearEntry = trashBeforeClear.find((t) => t.kind === 'card' && t.card.id === 'card_trash_1');
+    let clearEntry = null;
+    await waitUntil(async () => {
+      const trashBeforeClear = (await api.get('/api/trash')).body;
+      clearEntry = trashBeforeClear.find((t) => t.kind === 'card' && t.card.id === 'card_trash_1');
+      return !!clearEntry;
+    }, 10000);
     check('待清空卡片已进回收站', !!clearEntry);
     const purgeByOther = await api.post('/api/trash/purge', { id: clearEntry.id, actorId: joinB.id });
     check('非管理员不能彻底删除别人删的项', purgeByOther.status === 403, `status=${purgeByOther.status}`);
@@ -383,15 +407,23 @@ async function main() {
       jobs.push(job);
     }
     const statuses = await Promise.all(jobs);
-    // 等 keep-alive socket 自然关闭后量 fd（客户端与服务端同进程）
-    for (let i = 0; i < 40 && fdCount() > fdBefore + 12; i++) await sleep(250);
+    // 客户端 abort 后服务端回收是异步的：等流闸门排空 + fd 回落再断言。
+    // （旧写法靠 fd 轮询顺带等待，Windows 无 /proc 时轮询直接跳过，
+    // 拿即时快照断言 active===0，慢机器上必误报。真泄漏会在这里超时。）
+    const drainStart = Date.now();
+    const drained = await waitUntil(() => {
+      const s = host.streamStats;
+      const fdOk = fdBefore < 0 || fdCount() <= fdBefore + 12;
+      return s.active === 0 && s.queued === 0 && fdOk;
+    }, 20000, 100);
+    const drainMs = Date.now() - drainStart;
     const stats = host.streamStats;
     const fdAfter = fdCount();
     check('300 并发媒体请求无 5xx（503 排队溢出除外）',
       statuses.every((st) => st === 0 || st === 200 || st === 206 || st === 503),
       `200/206=${statuses.filter((x) => x === 200 || x === 206).length} abort=${statuses.filter((x) => x === 0).length} 503=${statuses.filter((x) => x === 503).length}`);
-    check('文件流并发有上限且全部回收', stats.active === 0 && stats.queued === 0 && stats.max === 24,
-      `active=${stats.active} queued=${stats.queued} max=${stats.max}`);
+    check('文件流并发有上限且全部回收', drained && stats.active === 0 && stats.queued === 0 && stats.max === 24,
+      `active=${stats.active} queued=${stats.queued} max=${stats.max} 排空耗时=${drainMs}ms`);
     if (fdBefore >= 0 && fdAfter >= 0) {
       check('句柄数回落到基线附近（不漏 fd）', fdAfter <= fdBefore + 12,
         `fd ${fdBefore} -> ${fdAfter}`);
@@ -406,9 +438,10 @@ async function main() {
       .catch(() => 0);
     setTimeout(() => expCtrl.abort(), 30);
     await expJob;
-    await sleep(300);
+    const exportDrained = await waitUntil(
+      () => host.streamStats.active === 0 && host.streamStats.queued === 0, 10000, 100);
     const alive2 = await api.get('/api/info');
-    check('导出中途断开后服务端无挂起', alive2.status === 200 && host.streamStats.active === 0);
+    check('导出中途断开后服务端无挂起', alive2.status === 200 && exportDrained);
   } finally {
     await host.stop();
   }
@@ -418,7 +451,7 @@ async function main() {
   await pressureTest();
 
   console.log(`\n== 结果：PASS ${passCount} / FAIL ${failCount}，总耗时 ${((Date.now() - startedAt) / 1000).toFixed(1)}s ==`);
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  rmTempDir(dataDir);
   process.exit(failCount ? 1 : 0);
 }
 
@@ -546,7 +579,7 @@ async function pressureTest() {
 
     // 等在途消息送达
     const expected = stats.sent * (PER_CANVAS - 1);
-    const drainDeadline = Date.now() + 8000;
+    const drainDeadline = Date.now() + 20000;
     while (stats.received < expected && Date.now() < drainDeadline) await sleep(100);
     const rssAfter = readRss();
 
@@ -586,10 +619,21 @@ async function pressureTest() {
 
     for (const c of clients) c.ws.terminate();
   } finally {
+    // 等子进程真退出再删目录：Windows 上进程没退干净就 rm 会 EBUSY
+    const exited = new Promise((resolve) => {
+      if (child.exitCode !== null) return resolve();
+      child.once('exit', resolve);
+    });
     child.kill('SIGTERM');
-    await sleep(300);
-    try { child.kill('SIGKILL'); } catch (_) {}
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    const graceful = await Promise.race([
+      exited.then(() => true),
+      sleep(5000).then(() => false),
+    ]);
+    if (!graceful) {
+      try { child.kill('SIGKILL'); } catch (_) {}
+      await Promise.race([exited, sleep(5000)]);
+    }
+    rmTempDir(dataDir);
   }
 }
 
