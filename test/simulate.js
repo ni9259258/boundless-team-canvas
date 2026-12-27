@@ -180,6 +180,43 @@ async function main() {
     const mov = await api.upload('片段.mov', joinA.id, Buffer.from('mov-bytes'));
     check('mov 标仅下载', mov.body.kind === 'video' && mov.body.previewable === false);
 
+    // 头像绑定：成员视图带 avatarExt/avatarKind（视频头像靠它选 <video>，缺了就破图）
+    const avatarUp = await api.upload('头像.mp4', joinA.id, Buffer.from('mp4-avatar-bytes'));
+    const avatarSet = await api.post('/api/member/update',
+      { memberId: joinA.id, avatarFileId: avatarUp.body.fileId });
+    check('头像绑定返回 avatarExt/avatarKind',
+      avatarSet.body.member.avatarExt === '.mp4' && avatarSet.body.member.avatarKind === 'video',
+      `ext=${avatarSet.body.member.avatarExt} kind=${avatarSet.body.member.avatarKind}`);
+    const membersNow = (await api.get('/api/members')).body;
+    const memberA = membersNow.find((m) => m.id === joinA.id);
+    check('成员列表同步 avatarExt/avatarKind',
+      memberA.avatarExt === '.mp4' && memberA.avatarKind === 'video');
+    const staleAvatar = await api.post('/api/member/update',
+      { memberId: joinA.id, avatarFileId: 'file_not_exist' });
+    check('失效头像文件自动解绑不留破图', staleAvatar.body.member.avatarFileId === null);
+    // 渲染层静态断言：头像不破图、清晰度阈值换原图、限并发
+    const appJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'app.js'), 'utf8');
+    const canvasJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'canvas.js'), 'utf8');
+    const styleCss = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'style.css'), 'utf8');
+    check('头像 span 是 inline-block 且居中裁切',
+      /\.avatar \{ display: inline-block/.test(styleCss) && /object-position: center/.test(styleCss));
+    check('头像媒体失败有兜底不留破图', appJs.includes('avatarMediaError'));
+    check('分档换原图（按缩略图真实像素+屏幕尺寸含 DPR）',
+      canvasJs.includes('naturalWidth') && canvasJs.includes('devicePixelRatio') &&
+      canvasJs.includes('needsFullImage'));
+    check('原图加载限并发 2 且停稳再换',
+      canvasJs.includes('C.fullActive < 2') && canvasJs.includes('lastTransformAt'));
+    check('缩小释放回缩略图', canvasJs.includes('releaseFullImage'));
+    check('视频卡默认不自动播（preload=none+点击开关）',
+      canvasJs.includes('preload="none"') && canvasJs.includes('play-toggle') &&
+      canvasJs.includes('playingVideos') && !canvasJs.includes('playing < 6'));
+    check('卡片八向自由缩放（四边四角+宽高独立同步）',
+      canvasJs.includes("['nw','n','ne','e','se','s','sw','w']") &&
+      canvasJs.includes('patch: { x: d.card.x, y: d.card.y, w: d.card.w, h: d.card.h') &&
+      styleCss.includes('.rh-n') && styleCss.includes('.rh-w'));
+    check('头像媒体绝对定位铺满圆圈（不只显示一角）',
+      /\.avatar svg, \.avatar img, \.avatar video \{ position: absolute; inset: 0/.test(styleCss));
+
     // ---------- 3. 删除进回收站并恢复 ----------
     console.log('\n[3] 回收站');
     clientB.clear();
@@ -298,6 +335,80 @@ async function main() {
     const fresh = (await api.post('/api/join', { name: '新成员' })).body.member;
     const removed2 = await host.cleanupMembers(Date.now());
     check('刚上线成员不被清理', !removed2.includes(fresh.id));
+
+    // ---------- 8. 媒体流压力：并发+中途断开不漏句柄（EMFILE 回归） ----------
+    console.log('\n[8] 媒体流压力与句柄回收');
+    const bigData = Buffer.alloc(8 * 1024 * 1024, 0x5a);
+    const bigUp = await api.upload('大视频.mp4', joinA.id, bigData);
+    const bigId = bigUp.body.fileId;
+    const thumbPut = await fetch(`${base}/api/thumb/${bigId}`, {
+      method: 'PUT', body: Buffer.alloc(64 * 1024, 0xff),
+    });
+    check('缩略图上传成功', thumbPut.status === 200);
+    const thumbGet = await fetch(`${base}/thumbs/${bigId}.jpg`);
+    check('缩略图下载正确', thumbGet.status === 200 &&
+      (await thumbGet.arrayBuffer()).byteLength === 64 * 1024);
+    const trav = await fetch(`${base}/thumbs/..%5C..%5Cspace.json.jpg`);
+    check('缩略图路径穿越被拒', trav.status === 404, `status=${trav.status}`);
+    const headRes = await fetch(`${base}/files/${bigId}`, { method: 'HEAD' });
+    check('HEAD 不开流且带长度', headRes.status === 200 &&
+      Number(headRes.headers.get('content-length')) === bigData.length);
+    const suffix = await fetch(`${base}/files/${bigId}`, { headers: { Range: 'bytes=-100' } });
+    check('后缀 Range 正确', suffix.status === 206 &&
+      (await suffix.arrayBuffer()).byteLength === 100);
+    const badRange = await fetch(`${base}/files/${bigId}`, {
+      headers: { Range: `bytes=${bigData.length + 10}-` },
+    });
+    check('越界 Range 回 416', badRange.status === 416);
+    const etag = headRes.headers.get('etag');
+    const notMod = await fetch(`${base}/files/${bigId}`, { headers: { 'If-None-Match': etag } });
+    check('ETag 命中回 304 省流量', !!etag && notMod.status === 304);
+
+    const fdCount = () => {
+      try { return fs.readdirSync('/proc/self/fd').length; } catch (_) { return -1; }
+    };
+    await sleep(300);
+    const fdBefore = fdCount();
+    // 300 个并发请求：一半 Range 拉大文件、一半缩略图；一半中途 abort
+    const jobs = [];
+    for (let i = 0; i < 300; i++) {
+      const ctrl = new AbortController();
+      const url = i % 2 ? `${base}/thumbs/${bigId}.jpg` : `${base}/files/${bigId}`;
+      const opts = { signal: ctrl.signal, headers: { Connection: 'close' } };
+      if (!(i % 2)) opts.headers.Range = `bytes=${(i * 977) % (bigData.length - 1000)}-`;
+      const job = fetch(url, opts)
+        .then(async (r) => { await r.arrayBuffer().catch(() => {}); return r.status; })
+        .catch(() => 0);
+      if (i % 2 === 0) setTimeout(() => ctrl.abort(), 5 + (i % 40));
+      jobs.push(job);
+    }
+    const statuses = await Promise.all(jobs);
+    // 等 keep-alive socket 自然关闭后量 fd（客户端与服务端同进程）
+    for (let i = 0; i < 40 && fdCount() > fdBefore + 12; i++) await sleep(250);
+    const stats = host.streamStats;
+    const fdAfter = fdCount();
+    check('300 并发媒体请求无 5xx（503 排队溢出除外）',
+      statuses.every((st) => st === 0 || st === 200 || st === 206 || st === 503),
+      `200/206=${statuses.filter((x) => x === 200 || x === 206).length} abort=${statuses.filter((x) => x === 0).length} 503=${statuses.filter((x) => x === 503).length}`);
+    check('文件流并发有上限且全部回收', stats.active === 0 && stats.queued === 0 && stats.max === 24,
+      `active=${stats.active} queued=${stats.queued} max=${stats.max}`);
+    if (fdBefore >= 0 && fdAfter >= 0) {
+      check('句柄数回落到基线附近（不漏 fd）', fdAfter <= fdBefore + 12,
+        `fd ${fdBefore} -> ${fdAfter}`);
+    }
+    const alive = await api.get('/api/info');
+    check('压力后服务端仍正常响应', alive.status === 200);
+
+    // 导出中途断开不挂起
+    const expCtrl = new AbortController();
+    const expJob = fetch(`${base}/api/export/canvas/${canvas1.id}.zip`, { signal: expCtrl.signal })
+      .then(async (r) => { await r.arrayBuffer().catch(() => {}); return r.status; })
+      .catch(() => 0);
+    setTimeout(() => expCtrl.abort(), 30);
+    await expJob;
+    await sleep(300);
+    const alive2 = await api.get('/api/info');
+    check('导出中途断开后服务端无挂起', alive2.status === 200 && host.streamStats.active === 0);
   } finally {
     await host.stop();
   }

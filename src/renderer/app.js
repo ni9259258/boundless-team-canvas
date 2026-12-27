@@ -146,9 +146,10 @@ function avatarHTML(member, size) {
   let inner;
   if (fid && !fid.startsWith('builtin:') && B.space) {
     const url = fileUrl(fid);
+    const fb = `onerror="B.avatarMediaError(this,'${online ? 1 : 0}')"`;
     inner = /\.(mp4|webm)$/i.test(member.avatarExt || '') || member.avatarKind === 'video'
-      ? `<video src="${url}" autoplay loop muted playsinline ${online ? '' : 'data-offline="1"'}></video>`
-      : `<img src="${url}" alt="">`;
+      ? `<video src="${url}" autoplay loop muted playsinline ${online ? '' : 'data-offline="1"'} ${fb}></video>`
+      : `<img src="${url}" alt="" decoding="async" ${fb}>`;
   } else {
     const id = fid.startsWith('builtin:') ? fid.slice(8) : (member.avatarId || 'orbit');
     inner = window.BoundlessAvatars.avatarSVG(id, online);
@@ -156,13 +157,45 @@ function avatarHTML(member, size) {
   return `<span class="avatar ${online ? '' : 'offline'}" style="width:${size}px;height:${size}px" title="${esc(member.name)}">${inner}</span>`;
 }
 B.avatarHTML = avatarHTML;
+/* 头像媒体加载失败兜底：图片失败先按视频重试（扩展名/类型标错时），
+   视频失败再按图片重试，都不行换内置头像，绝不留破图图标。 */
+B.avatarMediaError = function (el, onlineFlag) {
+  const online = onlineFlag !== '0';
+  const tried = el.dataset.fbTried || '';
+  const src = el.currentSrc || el.src || '';
+  if (el.tagName === 'IMG' && !tried.includes('v')) {
+    const v = document.createElement('video');
+    v.src = src; v.autoplay = true; v.loop = true; v.muted = true; v.playsInline = true;
+    v.dataset.fbTried = tried + 'v';
+    v.onerror = () => B.avatarMediaError(v, onlineFlag);
+    el.replaceWith(v);
+    return;
+  }
+  if (el.tagName === 'VIDEO' && !tried.includes('i')) {
+    const img = document.createElement('img');
+    img.src = src; img.alt = ''; img.decoding = 'async';
+    img.dataset.fbTried = tried + 'i';
+    img.onerror = () => B.avatarMediaError(img, onlineFlag);
+    el.replaceWith(img);
+    return;
+  }
+  const wrap = el.closest('.avatar');
+  if (wrap) wrap.innerHTML = window.BoundlessAvatars.avatarSVG('orbit', online);
+};
 /* 上传动态头像校验：≤10MB（不卡分辨率）；MP4 时长 ≤10 秒。返回错误文案，null=通过。 */
 const AVATAR_MAX_BYTES = 10 * 1024 * 1024;
 const AVATAR_MAX_SECONDS = 10;
 function checkAvatarFile(f) {
   return new Promise((resolve) => {
     if (f.size > AVATAR_MAX_BYTES) return resolve('头像文件超过 10MB，换个小点的');
-    if (!/video\/mp4|\.mp4$/i.test(f.type + ' ' + f.name)) return resolve(null);
+    if (!/video\/mp4|\.mp4$/i.test(f.type + ' ' + f.name)) {
+      // 图片头像先解码校验：文件损坏/格式标错时当场拦下，不存进去显示破图
+      if (typeof createImageBitmap === 'function') {
+        createImageBitmap(f).then((bmp) => { if (bmp.close) bmp.close(); resolve(null); })
+          .catch(() => resolve('这个头像文件读不出来，换一张 GIF / WebP / PNG 试试'));
+      } else resolve(null);
+      return;
+    }
     const v = document.createElement('video');
     const url = URL.createObjectURL(f);
     const done = (err) => { URL.revokeObjectURL(url); resolve(err); };
@@ -296,8 +329,11 @@ async function joinSpace(host, port, isHost) {
       B.pendingAvatarFile = null;
     }
     try {
-      await api('/api/member/update', { method: 'POST', body: JSON.stringify({ memberId: member.id, name: member.name, color: identity.color, avatarFileId }) });
-      B.me.avatarFileId = avatarFileId; B.me.color = identity.color;
+      const upd = await api('/api/member/update', { method: 'POST', body: JSON.stringify({ memberId: member.id, name: member.name, color: identity.color, avatarFileId }) });
+      const um = (upd && upd.member) || {};
+      B.me.avatarFileId = ('avatarFileId' in um) ? um.avatarFileId : avatarFileId;
+      B.me.avatarExt = um.avatarExt || ''; B.me.avatarKind = um.avatarKind || '';
+      B.me.color = identity.color;
     } catch (e) { /* 服务端不支持也不阻塞进空间 */ }
     // 记住空间与身份绑定，下次自动连回
     identity.memberIds = identity.memberIds || {};
@@ -618,7 +654,7 @@ function renderAssets() {
     if (a.meta) saveFileMeta(a.meta);
     const kind = a.kind || meta.kind || '';
     const thumb = (kind === 'video' || kind === 'image')
-      ? `<img class="asset-thumb" data-file="${esc(a.fileId)}" data-kind="${esc(kind)}" src="${thumbUrl(a.fileId)}">`
+      ? `<img class="asset-thumb" loading="lazy" decoding="async" data-file="${esc(a.fileId)}" data-kind="${esc(kind)}" src="${thumbUrl(a.fileId)}">`
       : `<div style="height:74px;display:flex;align-items:center;justify-content:center;color:#9a9ba8">${kind === 'audio' ? '音频' : '文件'}</div>`;
     const up = memberById(a.uploadedBy);
     return `<div class="asset-item" draggable="true" data-asset="${esc(a.id)}" title="拖进画布，或双击放到画布中心">
@@ -717,6 +753,7 @@ async function makeAndUploadThumb(file, fileId, kind) {
       const cv = document.createElement('canvas');
       cv.width = Math.max(1, Math.round(w * scale)); cv.height = Math.max(1, Math.round(h * scale));
       cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+      if (bmp.close) bmp.close();
       blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.88));
     } else if (kind === 'video') {
       const url = URL.createObjectURL(file);
@@ -733,6 +770,7 @@ async function makeAndUploadThumb(file, fileId, kind) {
         cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
         blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.88));
       }
+      v.removeAttribute('src'); v.load();
       URL.revokeObjectURL(url);
     } else if (kind === 'audio') {
       const url = URL.createObjectURL(file);
@@ -1069,7 +1107,8 @@ async function editMyIdentity() {
     try {
       const r = await api('/api/member/update', { method: 'POST', body: JSON.stringify({ memberId: B.me.id, name, color, avatarFileId }) });
       const m = (r && r.member) || {};
-      B.me = Object.assign({}, B.me, m, { name: m.name || name, color, avatarFileId });
+      B.me = Object.assign({}, B.me, m, { name: m.name || name, color,
+        avatarFileId: ('avatarFileId' in m) ? m.avatarFileId : avatarFileId });
       identity.name = B.me.name; identity.color = color; identity.avatarId = avatarId; identity.avatarFileId = avatarFile ? avatarFileId : '';
       const list = B.cfg.identities && B.cfg.identities.length ? B.cfg.identities : [identity];
       list[B.cfg.activeIdentity || 0] = identity;
@@ -1309,6 +1348,7 @@ function bindChrome() {
     if (data.type === 'download-progress') window.Canvas && Canvas.onDownloadProgress(data);
     if (data.type === 'host-autostart' && !data.ok) toast('主机服务自动启动失败：' + (data.error || ''));
     if (data.type === 'fullscreen') setImmersive(!!data.on, true);
+    if (data.type === 'main-error') toast(data.message || '后台出了一点小问题，已自动恢复');
   });
 }
 

@@ -48,21 +48,25 @@ function fileCrcAndSize(filePath) {
 
 function writeAll(stream, buf) {
   return new Promise((resolve, reject) => {
-    stream.write(buf, (err) => (err ? reject(err) : resolve()));
+    if (stream.destroyed || stream.writableEnded) return reject(new Error('stream closed'));
+    const onError = (err) => { cleanup(); reject(err); };
+    const onClose = () => { cleanup(); reject(new Error('stream closed')); };
+    const cleanup = () => {
+      stream.removeListener('error', onError);
+      stream.removeListener('close', onClose);
+    };
+    stream.once('error', onError);
+    stream.once('close', onClose);
+    stream.write(buf, (err) => { cleanup(); err ? reject(err) : resolve(); });
   });
 }
 
 function pipeFile(stream, filePath) {
+  // pipeline：目标断开（客户端取消导出）时源文件流立即 destroy，句柄释放
+  const { pipeline } = require('stream');
   return new Promise((resolve, reject) => {
     const rs = fs.createReadStream(filePath);
-    rs.on('error', reject);
-    rs.on('data', (chunk) => {
-      if (!stream.write(chunk)) {
-        rs.pause();
-        stream.once('drain', () => rs.resume());
-      }
-    });
-    rs.on('end', resolve);
+    pipeline(rs, stream, { end: false }, (err) => (err ? reject(err) : resolve()));
   });
 }
 

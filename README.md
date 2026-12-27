@@ -69,6 +69,15 @@ This downloads the latest `Boundless-Setup` from GitHub Releases, verifies its S
 
 Boundless makes **no outbound internet connections**. There is no analytics, crash reporting, update check phoning home, or account server. All traffic is between PCs on your LAN: UDP discovery plus HTTP/WebSocket to the host PC. If you unplug the internet, Boundless keeps working.
 
+## What's new in v1.0.2 (2026-12-27)
+
+- Fixed the host crashing with "too many open files" (EMFILE) after long runs: file streams are concurrency-capped, handles are released immediately when a client disconnects, and main-process errors no longer pop a crash dialog.
+- Video cards no longer autoplay: they sit on their poster until you click ▶ (muted), click ⏸ to pause. Multiple videos only play when you start them.
+- Cards resize freely from all four edges and corners; width and height are independent (hold Shift to lock aspect) and sync to everyone.
+- Images load in tiers (thumbnail for overview, original file when the card is displayed larger than the thumbnail), including old low-res thumbnails.
+- Fixed avatars occasionally showing only one corner of the circle.
+- Upgrading from v1.0.1: install over the old version; space data, members, canvases and original files live in a separate data folder and are untouched. Everyone on the team should run the same version.
+
 ## Known limitations
 
 - **LAN only, plaintext traffic.** Traffic between teammates and the host is unencrypted HTTP/WebSocket on your local network. Anyone on the same network who can reach the host could in principle observe or join — see [SECURITY.md](SECURITY.md). Do not port-forward or otherwise expose Boundless to the internet.

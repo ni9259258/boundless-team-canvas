@@ -12,6 +12,11 @@
     undoStack: [], clipboard: [],
     drag: null, hoverCard: null,
     tempCards: new Map(), // 上传中占位卡 id -> {progress}
+    fullLoaded: new Set(), // 已加载过原图的文件 id（浏览器缓存里，换回原图不用重下）
+    fullQueue: [], fullActive: 0, fullQueued: new Set(), fullRetries: new Map(),
+    lastTransformAt: 0, settleTimer: null,
+    playingVideos: new Set(), // 用户点了播放的视频卡 id；没点的永远不自动播
+    forceFull: new Set(), // 缩略图缺失的文件 id：走原图队列加载，不直连风暴
   };
 
   /* ---------- 坐标与视图 ---------- */
@@ -20,6 +25,10 @@
     return { x: (clientX - r.left - C.tx) / C.scale, y: (clientY - r.top - C.ty) / C.scale };
   }
   function applyTransform() {
+    C.lastTransformAt = Date.now();
+    // 拖动/缩放过程中不批量换原图，停稳 260ms 后再评估换图
+    clearTimeout(C.settleTimer);
+    C.settleTimer = setTimeout(() => cullAndPlay(), 260);
     world().style.transform = `translate(${C.tx}px,${C.ty}px) scale(${C.scale})`;
     vp().style.backgroundPosition = `${C.tx}px ${C.ty}px`;
     vp().style.backgroundSize = `${26 * C.scale}px ${26 * C.scale}px`;
@@ -156,12 +165,16 @@
         <div class="hint">这个格式不能在线预览，右键下载原文件看</div><span class="tag">仅下载</span></div>`;
     }
     if (card.kind === 'image') {
-      return `<img class="card-thumb" src="${B.thumbUrl(card.fileId)}" data-file="${esc(card.fileId)}">`;
+      // 已加载过原图且当前显示够大：重渲染直接用原图，不回退缩略图闪糊
+      const useFull = C.fullLoaded.has(card.fileId) && needsFullImage(card);
+      return `<img class="card-thumb" decoding="async" ${useFull ? 'data-full="1"' : ''} src="${useFull ? B.fileUrl(card.fileId) : B.thumbUrl(card.fileId)}" data-file="${esc(card.fileId)}">`;
     }
     if (card.kind === 'video') {
-      return `<video src="${B.fileUrl(card.fileId)}" poster="${B.thumbUrl(card.fileId)}" muted loop playsinline preload="metadata"></video>
+      const playing = C.playingVideos.has(card.id);
+      return `<video src="${B.fileUrl(card.fileId)}" poster="${B.thumbUrl(card.fileId)}" muted loop playsinline preload="none"></video>
         ${meta.duration ? `<span class="dur">${B.fmtDur(meta.duration)}</span>` : ''}
-        <span class="play-hint">静音预览 · 双击出声看</span>`;
+        <button class="play-toggle" title="${playing ? '暂停' : '播放（静音）'}">${playing ? '⏸' : '▶'}</button>
+        <span class="play-hint">${playing ? '静音播放中 · 双击出声看' : '点 ▶ 播放 · 双击出声看'}</span>`;
     }
     if (card.kind === 'audio') {
       return `<div class="audio-box"><span style="width:42px;height:42px;color:#9a9ba8">${ICONS.music}</span>
@@ -191,13 +204,25 @@
         <div class="card-head" draggable="${card.fileId ? 'true' : 'false'}" title="拖标题可把原文件拖出软件">
           <span class="fn">${esc(cardTitle(card))}</span><span class="fm">${esc(cardSub(card))}</span></div>
         <div class="card-body">${cardBodyHTML(card)}${card.locked ? '<span class="lock-badge">🔒 已锁定</span>' : ''}</div>
-        <div class="resize-handle"></div>
+        ${['nw','n','ne','e','se','s','sw','w'].map(d => `<div class="resize-handle rh-${d}" data-dir="${d}"></div>`).join('')}
         <div class="remote-slot"></div>`;
       const thumb = $('.card-thumb', el);
-      if (thumb) thumb.onload = () => cullAndPlay();
+      if (thumb) thumb.onload = () => cullAndPlay(); // 缩略图真实像素已知后按需换原图
       if (thumb) thumb.onerror = () => {
-        if (!thumb.dataset.fb) { thumb.dataset.fb = '1'; thumb.src = B.fileUrl(thumb.dataset.file); }
+        if (!thumb.dataset.fb) {
+          thumb.dataset.fb = '1';
+          C.forceFull.add(thumb.dataset.file);
+          cullAndPlay(); // 进原图限并发队列，几十张缺缩略图也不会同时拉爆
+        }
       };
+      const toggle = $('.play-toggle', el);
+      if (toggle) {
+        toggle.addEventListener('pointerdown', (e) => e.stopPropagation());
+        toggle.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleVideoCard(card);
+        });
+      }
       const head = $('.card-head', el);
       head.addEventListener('dragstart', (e) => {
         e.preventDefault();
@@ -232,26 +257,111 @@
     for (const frame of B.frames.values()) { renderFrame(frame); seen.add('f' + frame.id); }
     for (const [id, el] of C.frameEls) if (!B.frames.has(id)) { el.remove(); C.frameEls.delete(id); }
     for (const card of B.cards.values()) { renderCard(card); seen.add(card.id); }
-    for (const [id, el] of C.els) if (!B.cards.has(id)) { el.remove(); C.els.delete(id); }
+    for (const [id, el] of C.els) if (!B.cards.has(id)) { el.remove(); C.els.delete(id); C.playingVideos.delete(id); }
     $('#emptyHint').classList.toggle('hidden', B.cards.size > 0 || !B.canvas);
     cullAndPlay();
     drawMinimap();
     positionSelToolbar();
     renderRemoteSelects();
   }
-  /* 图片最高清：缩略图只作占位，卡片进视口即自动加载原文件显示（GIF 原图可动）。
-     视口外卡片被裁剪不加载，进视口再拉，避免一次拉爆。 */
+  /* 清晰度与性能平衡（分档加载）：概览用缩略图（新图 1600px、老图可能 640px）；
+     卡片实际屏幕显示尺寸超过当前缩略图的真实像素时才换原文件最高清，
+     缩小/滚出视口释放回缩略图。原图限并发 2 张、停稳后才换，
+     几十张卡同屏也不会一律拉原图卡死；放大到多大都清晰。 */
+  function displayPx(card) {
+    const dpr = window.devicePixelRatio || 1;
+    return { w: card.w * C.scale * dpr, h: card.h * C.scale * dpr };
+  }
+  function needsFullImage(card, img) {
+    if (card.fileId && C.forceFull.has(card.fileId)) return true;
+    const d = displayPx(card);
+    // 已知缩略图真实像素：显示超过它 10% 就换原图（老 640 缩略图同样生效）
+    if (img && img.naturalWidth > 0 && !img.dataset.full) {
+      return d.w > img.naturalWidth * 1.1 || d.h > img.naturalHeight * 1.1;
+    }
+    // 缩略图还没加载完/已是原图：用 1400 屏幕像素作保守阈值
+    return Math.max(d.w, d.h) > 1400;
+  }
+  function shouldReleaseFull(card) {
+    if (card.fileId && C.forceFull.has(card.fileId)) return false;
+    const d = displayPx(card);
+    return Math.max(d.w, d.h) < 1100; // 滞回，避免在阈值附近反复换图
+  }
+  function releaseFullImage(img) {
+    if (!img || !img.dataset.full) return;
+    delete img.dataset.full;
+    img.src = B.thumbUrl(img.dataset.file);
+  }
   function maybeUpgradeImage(card, el) {
     if (card.kind !== 'image' || !card.fileId) return;
     const img = el.querySelector('.card-thumb');
-    if (!img || img.dataset.full) return;
-    img.dataset.full = '1';
-    const full = new Image();
-    full.onload = () => { img.src = full.src; };
-    full.onerror = () => { delete img.dataset.full; };
-    full.src = B.fileUrl(card.fileId);
+    if (!img) return;
+    if (!needsFullImage(card, img)) { if (shouldReleaseFull(card)) releaseFullImage(img); return; }
+    if (img.dataset.full) return;
+    if (C.fullLoaded.has(card.fileId)) {
+      img.dataset.full = '1';
+      img.src = B.fileUrl(card.fileId);
+      return;
+    }
+    if (C.fullQueued.has(card.fileId)) return;
+    C.fullQueued.add(card.fileId);
+    C.fullQueue.push({ cardId: card.id, fileId: card.fileId, prio: Math.max(card.w, card.h) * C.scale });
+    C.fullQueue.sort((a, b) => b.prio - a.prio);
+    processFullQueue();
   }
-  /* 视口裁剪：只显示视口内（含边距）卡片；视频可见/悬停静音播放，滚出暂停。 */
+  function processFullQueue() {
+    if (Date.now() - C.lastTransformAt < 250) {
+      clearTimeout(C.settleTimer);
+      C.settleTimer = setTimeout(() => cullAndPlay(), 260);
+      return;
+    }
+    while (C.fullActive < 2 && C.fullQueue.length) {
+      const job = C.fullQueue.shift();
+      C.fullActive++;
+      const full = new Image();
+      full.decoding = 'async';
+      full.onload = () => {
+        C.fullActive--; C.fullQueued.delete(job.fileId); C.fullRetries.delete(job.fileId);
+        C.fullLoaded.add(job.fileId);
+        const card = B.cards.get(job.cardId);
+        const el = C.els.get(job.cardId);
+        const img = el && el.querySelector('.card-thumb');
+        if (card && img && img.dataset.file === job.fileId && needsFullImage(card, null)) {
+          img.dataset.full = '1';
+          img.src = full.src;
+        }
+        processFullQueue();
+      };
+      full.onerror = () => {
+        C.fullActive--; C.fullQueued.delete(job.fileId);
+        const n = (C.fullRetries.get(job.fileId) || 0) + 1;
+        C.fullRetries.set(job.fileId, n);
+        if (n <= 3) setTimeout(() => cullAndPlay(), 1000 * n); // 失败可重试，不永久糊着
+        processFullQueue();
+      };
+      full.src = B.fileUrl(job.fileId);
+    }
+  }
+  /* 视频卡播放开关：只有用户点了 ▶ 的才播；多开互不影响，
+     没点的保持封面暂停态（preload=none，不拉流、不占句柄）。 */
+  function toggleVideoCard(card) {
+    if (C.playingVideos.has(card.id)) C.playingVideos.delete(card.id);
+    else C.playingVideos.add(card.id);
+    const el = C.els.get(card.id);
+    if (el) el._sig = ''; // 强制重渲染按钮状态
+    renderAll();
+  }
+  function syncPlayToggle(card, el, v) {
+    const btn = el.querySelector('.play-toggle');
+    if (!btn) return;
+    const on = C.playingVideos.has(card.id) && v && !v.paused;
+    btn.textContent = on ? '⏸' : '▶';
+    btn.title = on ? '暂停' : '播放（静音）';
+    const hint = el.querySelector('.play-hint');
+    if (hint) hint.textContent = on ? '静音播放中 · 双击出声看' : '点 ▶ 播放 · 双击出声看';
+  }
+
+  /* 视口裁剪：只显示视口内（含边距）卡片；视频只有用户点了播放的才播，滚出视口暂停。 */
   function cullAndPlay() {
     if (!B.canvas) return;
     const vr = viewRect(240);
@@ -262,12 +372,14 @@
       const visible = card.x + card.w > vr.x && card.x < vr.x + vr.w && card.y + card.h > vr.y && card.y < vr.y + vr.h;
       el.style.display = visible ? '' : 'none';
       if (visible) maybeUpgradeImage(card, el);
+      else if (card.kind === 'image') releaseFullImage(el.querySelector('.card-thumb'));
       const v = el.querySelector('video');
       if (v) {
-        const canPlay = visible && (C.hoverCard === card.id || playing < 6) &&
+        const canPlay = visible && C.playingVideos.has(card.id) &&
           $('#watchRoom').classList.contains('hidden') && $('#preview').classList.contains('hidden');
         if (canPlay) { if (v.paused) v.play().catch(() => {}); playing++; }
         else if (!v.paused) v.pause();
+        syncPlayToggle(card, el, v);
       }
     }
     for (const frame of B.frames.values()) {
@@ -683,12 +795,15 @@
     const resizeEl = e.target.closest('.resize-handle');
     const card = cardAt(e);
     if (resizeEl && card && !card.locked) {
-      C.drag = { type: 'resize', card, start: p, w: card.w, h: card.h, moved: false };
+      C.drag = {
+        type: 'resize', card, start: p, dir: resizeEl.dataset.dir || 'se',
+        x: card.x, y: card.y, w: card.w, h: card.h, moved: false,
+      };
       e.preventDefault();
       return;
     }
     if (card) {
-      if (e.target.closest('audio')) return;
+      if (e.target.closest('audio,.play-toggle')) return;
       if (e.shiftKey) {
         const next = new Set(C.selected);
         next.has(card.id) ? next.delete(card.id) : next.add(card.id);
@@ -765,14 +880,31 @@
         if (d.type === 'frame-move') B.wsSend({ t: 'op', canvasId: B.canvas.id, op: { kind: 'frame.update', id: d.frame.id, patch: { x: d.frame.x, y: d.frame.y } }, opId: uid() });
       }
     } else if (d.type === 'resize') {
-      const dx = p.x - d.start.x;
+      // 横竖自由缩放：四边改单维、四角改双维，宽高独立；按住 Shift 四角锁比例
+      const dx = p.x - d.start.x, dy = p.y - d.start.y;
       d.moved = true;
       const card = d.card;
-      const ratio = d.h / d.w;
-      card.w = Math.max(60, Math.round(d.w + dx));
-      card.h = e.shiftKey ? Math.max(40, Math.round(d.h + (p.y - d.start.y))) : Math.round(card.w * ratio);
+      const dir = d.dir || 'se';
+      let x = d.x, y = d.y, w = d.w, h = d.h;
+      if (dir.includes('e')) w = d.w + dx;
+      if (dir.includes('w')) { w = d.w - dx; x = d.x + dx; }
+      if (dir.includes('s')) h = d.h + dy;
+      if (dir.includes('n')) { h = d.h - dy; y = d.y + dy; }
+      if (e.shiftKey && dir.length === 2) {
+        const ratio = d.h / d.w;
+        if (Math.abs(dx) >= Math.abs(dy)) h = w * ratio; else w = h / ratio;
+        if (dir.includes('w')) x = d.x + d.w - w;
+        if (dir.includes('n')) y = d.y + d.h - h;
+      }
+      if (w < 60) { if (dir.includes('w')) x -= (60 - w); w = 60; }
+      if (h < 40) { if (dir.includes('n')) y -= (40 - h); h = 40; }
+      card.x = Math.round(x); card.y = Math.round(y);
+      card.w = Math.round(w); card.h = Math.round(h);
       const el = C.els.get(card.id);
-      if (el) { el.style.width = card.w + 'px'; el.style.height = card.h + 'px'; }
+      if (el) {
+        el.style.left = card.x + 'px'; el.style.top = card.y + 'px';
+        el.style.width = card.w + 'px'; el.style.height = card.h + 'px';
+      }
       positionSelToolbar();
     } else if (d.type === 'marquee') {
       const r = vp().getBoundingClientRect();
@@ -810,8 +942,8 @@
       }
       renderAll();
     } else if (d.type === 'resize' && d.moved) {
-      sendOp({ kind: 'card.update', id: d.card.id, patch: { w: d.card.w, h: d.card.h, updatedBy: B.me.id, updatedAt: Date.now() } },
-        { kind: 'card.update', id: d.card.id, patch: { w: d.w, h: d.h } });
+      sendOp({ kind: 'card.update', id: d.card.id, patch: { x: d.card.x, y: d.card.y, w: d.card.w, h: d.card.h, updatedBy: B.me.id, updatedAt: Date.now() } },
+        { kind: 'card.update', id: d.card.id, patch: { x: d.x, y: d.y, w: d.w, h: d.h } });
       renderAll();
     }
   }

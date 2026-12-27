@@ -9,6 +9,21 @@ const http = require('http');
 const https = require('https');
 const dgram = require('dgram');
 
+/* 未捕获异常兜底：记录并提示渲染层，不弹 Electron 主进程崩溃框。
+   流类错误（EMFILE/ECONNRESET 等）已在各调用点处理，这里是最后一道防线。 */
+let lastCrashToastAt = 0;
+function reportMainError(kind, err) {
+  try { console.error('[boundless]', kind, err && err.stack ? err.stack : err); } catch (_) {}
+  const now = Date.now();
+  if (now - lastCrashToastAt < 10000) return;
+  lastCrashToastAt = now;
+  try {
+    sendEvent({ type: 'main-error', message: '后台出了一点小问题，已自动恢复；如反复出现请重启 Boundless' });
+  } catch (_) {}
+}
+process.on('uncaughtException', (err) => reportMainError('uncaughtException', err));
+process.on('unhandledRejection', (err) => reportMainError('unhandledRejection', err));
+
 const DISCOVER_PORT = 52778;
 const DEFAULT_PORT = 52777;
 let win = null;
@@ -263,38 +278,54 @@ function httpGetBuffer(url, redirects) {
       const chunks = [];
       res.on('data', c => chunks.push(c));
       res.on('end', () => resolve(Buffer.concat(chunks)));
+      res.on('error', reject);
     }).on('error', reject);
   });
 }
-/* 流式下载到指定路径，进度事件发渲染层。 */
+/* 流式下载到指定路径，进度事件发渲染层。
+   同一目标并发下载去重（点卡片预缓存会反复触发），pipeline 保证
+   出错/断开时写流句柄立即关闭，.part 残件清理掉。 */
+const downloadsInFlight = new Map(); // destPath -> Promise
 function downloadTo(url, destPath, progressId) {
+  const existing = downloadsInFlight.get(destPath);
+  if (existing) return existing;
+  const job = downloadToInner(url, destPath, progressId)
+    .finally(() => { downloadsInFlight.delete(destPath); });
+  downloadsInFlight.set(destPath, job);
+  return job;
+}
+function downloadToInner(url, destPath, progressId) {
   return new Promise((resolve, reject) => {
     const lib = url.startsWith('https:') ? https : http;
     const req = lib.get(url, (res) => {
       if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
-        res.resume(); return resolve(downloadTo(res.headers.location, destPath, progressId));
+        res.resume(); return resolve(downloadToInner(res.headers.location, destPath, progressId));
       }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('下载失败，主机返回 ' + res.statusCode)); }
       const total = parseInt(res.headers['content-length'] || '0', 10);
       let got = 0, lastSent = 0;
       const tmp = destPath + '.part';
-      const ws = fs.createWriteStream(tmp);
-      res.on('data', (c) => {
-        got += c.length;
-        const now = Date.now();
-        if (progressId && now - lastSent > 150) {
-          lastSent = now;
-          sendEvent({ type: 'download-progress', id: progressId, got, total });
-        }
+      const { pipeline, Transform } = require('stream');
+      const counter = new Transform({
+        transform(chunk, _enc, cb) {
+          got += chunk.length;
+          const now = Date.now();
+          if (progressId && now - lastSent > 150) {
+            lastSent = now;
+            sendEvent({ type: 'download-progress', id: progressId, got, total });
+          }
+          cb(null, chunk);
+        },
       });
-      res.pipe(ws);
-      ws.on('finish', () => {
+      pipeline(res, counter, fs.createWriteStream(tmp), (err) => {
+        if (err) {
+          try { fs.unlinkSync(tmp); } catch (_) {}
+          return reject(err);
+        }
         try { fs.renameSync(tmp, destPath); } catch (e) { return reject(e); }
         if (progressId) sendEvent({ type: 'download-progress', id: progressId, got, total, done: true });
         resolve({ path: destPath, size: got });
       });
-      ws.on('error', reject);
-      res.on('error', reject);
     });
     req.on('error', (e) => reject(new Error('连不上主机，下载没开始：' + e.message)));
   });

@@ -7,6 +7,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const dgram = require('dgram');
+const { pipeline, Transform } = require('stream');
 const { handleUpgrade } = require('./ws');
 const { writeZip } = require('./zip');
 const { initials } = require('./pinyin');
@@ -119,13 +120,14 @@ function createHost(options = {}) {
     entry.writing = true;
     while (entry.waiters.length) {
       const batch = entry.waiters.splice(0, entry.waiters.length);
+      const tmp = `${entry.filePath}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
       try {
         const text = JSON.stringify(entry.getData(), null, 2);
-        const tmp = `${entry.filePath}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
         await fs.promises.writeFile(tmp, text, 'utf8');
         await fs.promises.rename(tmp, entry.filePath);
         for (const w of batch) w.resolve();
       } catch (err) {
+        try { await fs.promises.unlink(tmp); } catch (_) {}
         for (const w of batch) w.reject(err);
       }
     }
@@ -141,9 +143,9 @@ function createHost(options = {}) {
     persist(`canvas:${canvas.id}`, path.join(paths.canvasesDir, `${canvas.id}.json`), () => canvas);
   async function flushPersists() {
     const jobs = [];
-    for (const entry of persistState.values()) {
+    for (const [key, entry] of persistState) {
       if (entry.waiters.length || entry.writing) {
-        jobs.push(persist(entry.filePath, entry.filePath, entry.getData).catch(() => {}));
+        jobs.push(persist(key, entry.filePath, entry.getData).catch(() => {}));
       }
     }
     await Promise.all(jobs);
@@ -167,7 +169,15 @@ function createHost(options = {}) {
     if (!oplogBuffer.length) return oplogChain;
     const text = oplogBuffer.join('\n') + '\n';
     oplogBuffer = [];
-    oplogChain = oplogChain.then(() => fs.promises.appendFile(paths.oplog, text, 'utf8')).catch(() => {});
+    oplogChain = oplogChain.then(async () => {
+      try {
+        const st = await fs.promises.stat(paths.oplog).catch(() => null);
+        if (st && st.size > 8 * 1024 * 1024) {
+          await fs.promises.rename(paths.oplog, paths.oplog + '.1').catch(() => {});
+        }
+      } catch (_) {}
+      await fs.promises.appendFile(paths.oplog, text, 'utf8');
+    }).catch(() => {});
     return oplogChain;
   }
 
@@ -180,7 +190,16 @@ function createHost(options = {}) {
   };
   function membersView() {
     const online = onlineMemberIds();
-    return members.map((m) => ({ ...m, online: online.has(m.id) }));
+    return members.map((m) => {
+      const meta = m.avatarFileId && !String(m.avatarFileId).startsWith('builtin:')
+        ? filesMeta[m.avatarFileId] : null;
+      return {
+        ...m,
+        online: online.has(m.id),
+        avatarExt: meta ? (meta.ext || '') : (m.avatarExt || ''),
+        avatarKind: meta ? (meta.kind || '') : (m.avatarKind || ''),
+      };
+    });
   }
   function canvasSummary(canvas) {
     const room = rooms.get(canvas.id);
@@ -618,7 +637,7 @@ function createHost(options = {}) {
     await persistMembers();
     logOp({ action: 'member.join', actorId: member.id, actorName: member.name });
     broadcastMembers();
-    return sendJson(res, 200, { member });
+    return sendJson(res, 200, { member: membersView().find((m) => m.id === member.id) || member });
   }
 
   async function apiHello(res, body) {
@@ -627,7 +646,7 @@ function createHost(options = {}) {
     if (!member) return sendError(res, 404, '身份不存在，请重新加入');
     member.lastSeen = iso();
     await persistMembers();
-    return sendJson(res, 200, { member });
+    return sendJson(res, 200, { member: membersView().find((m) => m.id === member.id) || member });
   }
 
   async function apiMemberUpdate(res, body) {
@@ -637,11 +656,22 @@ function createHost(options = {}) {
       member.name = uniqueName(String(body.name).trim(), member.id);
     }
     if (body.color != null) member.color = pickColor(body.color);
-    if ('avatarFileId' in body) member.avatarFileId = body.avatarFileId || null;
+    if ('avatarFileId' in body) {
+      const fid = body.avatarFileId || null;
+      if (fid && !String(fid).startsWith('builtin:') && !filesMeta[fid]) {
+        // 头像文件不存在（主机数据重置/文件被清理）：解绑回内置头像，不留破图
+        member.avatarFileId = null; member.avatarExt = ''; member.avatarKind = '';
+      } else {
+        member.avatarFileId = fid;
+        const meta = fid && !String(fid).startsWith('builtin:') ? filesMeta[fid] : null;
+        member.avatarExt = meta ? (meta.ext || '') : '';
+        member.avatarKind = meta ? (meta.kind || '') : '';
+      }
+    }
     member.lastSeen = iso();
     await persistMembers();
     broadcastMembers();
-    return sendJson(res, 200, { member });
+    return sendJson(res, 200, { member: membersView().find((m) => m.id === member.id) || member });
   }
 
   async function apiMemberAdmin(res, body) {
@@ -823,6 +853,64 @@ function createHost(options = {}) {
     return filesMeta[stripped] || null;
   }
 
+
+  /* 文件流并发闸门：同时最多开 MAX_FILE_STREAMS 个文件流，其余排队。
+     视频 Range 请求、几十张卡同屏加载时句柄数有上限，不再 EMFILE。
+     pipeline 负责在客户端断开/出错时 destroy 两端，句柄立即释放。 */
+  const MAX_FILE_STREAMS = 24;
+  const MAX_STREAM_QUEUE = 512;
+  let activeFileStreams = 0;
+  const fileStreamQueue = [];
+  function acquireFileStream(req) {
+    return new Promise((resolve) => {
+      if (activeFileStreams < MAX_FILE_STREAMS) { activeFileStreams++; return resolve(true); }
+      if (fileStreamQueue.length >= MAX_STREAM_QUEUE) return resolve(false);
+      const waiter = { resolve, done: false };
+      waiter.onClose = () => {
+        if (waiter.done) return;
+        waiter.done = true;
+        const i = fileStreamQueue.indexOf(waiter);
+        if (i >= 0) fileStreamQueue.splice(i, 1);
+        resolve(false);
+      };
+      if (req) req.once('close', waiter.onClose);
+      fileStreamQueue.push(waiter);
+    });
+  }
+  function releaseFileStream() {
+    activeFileStreams = Math.max(0, activeFileStreams - 1);
+    while (fileStreamQueue.length && activeFileStreams < MAX_FILE_STREAMS) {
+      const waiter = fileStreamQueue.shift();
+      if (waiter.done) continue;
+      waiter.done = true;
+      activeFileStreams++;
+      waiter.resolve(true);
+    }
+  }
+  async function streamFileToResponse(req, res, filePath, status, headers, rangeOpts) {
+    const ok = await acquireFileStream(req);
+    if (!ok) {
+      if (!res.headersSent && !res.destroyed) {
+        res.writeHead(503, { 'Retry-After': '1', 'Access-Control-Allow-Origin': '*' });
+        res.end();
+      }
+      return;
+    }
+    try {
+      if (res.destroyed || req.destroyed) return;
+      res.writeHead(status, headers);
+      if (req.method === 'HEAD') { res.end(); return; }
+      const rs = fs.createReadStream(filePath, rangeOpts || {});
+      await new Promise((resolve) => {
+        pipeline(rs, res, () => resolve()); // 断开/出错都走这里，句柄已关
+      });
+    } catch (_) {
+      try { res.destroy(); } catch (_) {}
+    } finally {
+      releaseFileStream();
+    }
+  }
+
   async function handleUpload(req, res, url) {
     const name = url.searchParams.get('name') || '未命名文件';
     const memberId = url.searchParams.get('memberId') || null;
@@ -838,19 +926,11 @@ function createHost(options = {}) {
     const hash = crypto.createHash('sha256');
     let size = 0;
     try {
+      const counter = new Transform({
+        transform(chunk, _enc, cb) { hash.update(chunk); size += chunk.length; cb(null, chunk); },
+      });
       await new Promise((resolve, reject) => {
-        const ws = fs.createWriteStream(tmpPath);
-        req.on('data', (chunk) => {
-          hash.update(chunk);
-          size += chunk.length;
-          if (!ws.write(chunk)) {
-            req.pause();
-            ws.once('drain', () => req.resume());
-          }
-        });
-        req.on('end', () => ws.end(resolve));
-        req.on('error', reject);
-        ws.on('error', reject);
+        pipeline(req, counter, fs.createWriteStream(tmpPath), (err) => (err ? reject(err) : resolve()));
       });
     } catch (err) {
       await fs.promises.unlink(tmpPath).catch(() => {});
@@ -903,7 +983,7 @@ function createHost(options = {}) {
     return sendJson(res, 200, { ...meta, exists: false, deduped: false });
   }
 
-  function serveFile(req, res, rawId, url) {
+  async function serveFile(req, res, rawId, url) {
     const meta = metaByFileId(rawId);
     if (!meta) return sendError(res, 404, '文件不存在，可能已被清理');
     const filePath = path.join(paths.filesDir, `${meta.fileId}${meta.ext}`);
@@ -918,7 +998,13 @@ function createHost(options = {}) {
       'Content-Type': meta.mime || 'application/octet-stream',
       'Accept-Ranges': 'bytes',
       'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=86400, immutable',
+      'ETag': `"${meta.fileId}-${stat.size}"`,
     };
+    if (!download && req.headers['if-none-match'] === headers['ETag']) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
     if (download) {
       const fallback = meta.name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '');
       headers['Content-Disposition'] =
@@ -944,15 +1030,10 @@ function createHost(options = {}) {
       }
       headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
       headers['Content-Length'] = end - start + 1;
-      res.writeHead(206, headers);
-      if (req.method === 'HEAD') return res.end();
-      fs.createReadStream(filePath, { start, end }).pipe(res);
-      return;
+      return streamFileToResponse(req, res, filePath, 206, headers, { start, end });
     }
     headers['Content-Length'] = stat.size;
-    res.writeHead(200, headers);
-    if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(filePath).pipe(res);
+    return streamFileToResponse(req, res, filePath, 200, headers);
   }
 
   async function handleThumbUpload(req, res, rawId) {
@@ -963,13 +1044,17 @@ function createHost(options = {}) {
     }
     const dest = path.join(paths.thumbsDir, `${meta.fileId}.jpg`);
     const tmp = `${dest}.tmp-${crypto.randomBytes(3).toString('hex')}`;
+    let thumbSize = 0;
     try {
+      const limiter = new Transform({
+        transform(chunk, _enc, cb) {
+          thumbSize += chunk.length;
+          if (thumbSize > 8 * 1024 * 1024) return cb(new Error('缩略图太大'));
+          cb(null, chunk);
+        },
+      });
       await new Promise((resolve, reject) => {
-        const ws = fs.createWriteStream(tmp);
-        req.pipe(ws);
-        ws.on('finish', resolve);
-        ws.on('error', reject);
-        req.on('error', reject);
+        pipeline(req, limiter, fs.createWriteStream(tmp), (err) => (err ? reject(err) : resolve()));
       });
       await fs.promises.rename(tmp, dest);
     } catch (_) {
@@ -979,19 +1064,18 @@ function createHost(options = {}) {
     return sendJson(res, 200, { ok: true, fileId: meta.fileId });
   }
 
-  function serveThumb(req, res, rawId) {
+  async function serveThumb(req, res, rawId) {
     const meta = metaByFileId(rawId);
-    const fileId = meta ? meta.fileId : rawId;
-    const filePath = path.join(paths.thumbsDir, `${fileId}.jpg`);
-    fs.stat(filePath, (err, stat) => {
-      if (err) return sendError(res, 404, '还没有缩略图');
-      res.writeHead(200, {
-        'Content-Type': 'image/jpeg',
-        'Content-Length': stat.size,
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=86400',
-      });
-      fs.createReadStream(filePath).pipe(res);
+    if (!meta) return sendError(res, 404, '还没有缩略图');
+    const filePath = path.join(paths.thumbsDir, `${meta.fileId}.jpg`);
+    let stat;
+    try { stat = await fs.promises.stat(filePath); }
+    catch (_) { return sendError(res, 404, '还没有缩略图'); }
+    return streamFileToResponse(req, res, filePath, 200, {
+      'Content-Type': 'image/jpeg',
+      'Content-Length': stat.size,
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=86400',
     });
   }
 
@@ -1113,9 +1197,13 @@ function createHost(options = {}) {
       'Content-Disposition': `attachment; filename="canvas.zip"; filename*=UTF-8''${encodeURIComponent(zipName)}`,
       'Access-Control-Allow-Origin': '*',
     });
-    await writeZip(res, entries);
-    res.end();
-    logOp({ action: 'canvas.export', canvasId: canvas.id });
+    try {
+      await writeZip(res, entries);
+      res.end();
+      logOp({ action: 'canvas.export', canvasId: canvas.id });
+    } catch (_) {
+      try { res.destroy(); } catch (_) {}
+    }
   }
 
   async function apiBackup(res, body) {
@@ -1506,7 +1594,7 @@ function createHost(options = {}) {
     };
     clients.add(client);
     conn.on('message', (data, isBinary) => {
-      if (!isBinary) handleWsMessage(client, data);
+      if (!isBinary) { try { handleWsMessage(client, data); } catch (_) {} }
     });
     conn.on('error', () => {});
     conn.on('close', () => {
@@ -1620,6 +1708,12 @@ function createHost(options = {}) {
     httpServer.on('upgrade', (req, socket, head) => {
       handleUpgrade(req, socket, head, (conn) => onWsConnection(conn));
     });
+    // 坏连接/客户端中途断开只关 socket，不让异常冒泡成主进程崩溃框
+    httpServer.on('clientError', (err, socket) => { try { socket.destroy(); } catch (_) {} });
+    httpServer.on('error', () => {});
+    httpServer.maxConnections = 512;
+    httpServer.headersTimeout = 30000;
+    httpServer.requestTimeout = 0; // 大文件上传/下载不限时，靠流闸门控句柄
     const basePort = options.port == null ? DEFAULT_PORT : options.port;
     const attempts = basePort === 0 ? 1 : 20;
     let lastErr = null;
@@ -1710,6 +1804,7 @@ function createHost(options = {}) {
     get port() { return actualPort; },
     get space() { return space; },
     get version() { return APP_VERSION; },
+    get streamStats() { return { active: activeFileStreams, queued: fileStreamQueue.length, max: MAX_FILE_STREAMS }; },
   };
   return host;
 }
