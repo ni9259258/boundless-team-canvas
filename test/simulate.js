@@ -10,6 +10,9 @@ const { spawn } = require('child_process');
 const { createHost } = require('../src/server');
 const { WSClient } = require('../src/ws-client');
 const { initials } = require('../src/pinyin');
+const Logic = require('../src/renderer/canvas-logic');
+const Doc = require('../src/renderer/docparse');
+const { zipBuffer } = require('../src/zip');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 轮询等条件成立（CI 慢机器上固定 sleep 不够、即时快照会误报）；
@@ -442,6 +445,162 @@ async function main() {
       () => host.streamStats.active === 0 && host.streamStats.queued === 0, 10000, 100);
     const alive2 = await api.get('/api/info');
     check('导出中途断开后服务端无挂起', alive2.status === 200 && exportDrained);
+
+    // ---------- 9. v1.0.3 新功能 ----------
+    console.log('\n[9] v1.0.3：组 / 对齐虚线 / 三次确认 / 语音信令 / 文档卡');
+    // 对齐虚线：边缘/中心对齐出线，远离不出线，不改坐标
+    const guides1 = Logic.alignmentGuides({ x: 102, y: 50, w: 200, h: 100 },
+      [{ x: 100, y: 300, w: 200, h: 100 }], 6);
+    check('对齐虚线：左边缘对齐出竖线', guides1.v.includes(100), JSON.stringify(guides1));
+    const guides2 = Logic.alignmentGuides({ x: 500, y: 500, w: 100, h: 100 },
+      [{ x: 100, y: 100, w: 100, h: 100 }], 6);
+    check('对齐虚线：不对齐不出线', guides2.v.length === 0 && guides2.h.length === 0);
+    const guides3 = Logic.alignmentGuides({ x: 0, y: 202, w: 100, h: 100 },
+      [{ x: 400, y: 200, w: 100, h: 100 }], 6);
+    check('对齐虚线：顶边缘对齐出横线', guides3.h.includes(200));
+    // 组框八向缩放 + 最小尺寸
+    const rz = Logic.resizeRect({ x: 100, y: 100, w: 600, h: 420 }, 'se', 200, 100, { minW: 120, minH: 80 });
+    check('组框右下角缩放', rz.w === 800 && rz.h === 520 && rz.x === 100);
+    const rz2 = Logic.resizeRect({ x: 100, y: 100, w: 600, h: 420 }, 'nw', 50, 30, { minW: 120, minH: 80 });
+    check('组框左上角缩放（原点跟随）', rz2.x === 150 && rz2.y === 130 && rz2.w === 550 && rz2.h === 390);
+    const rz3 = Logic.resizeRect({ x: 0, y: 0, w: 200, h: 200 }, 'w', 500, 0, { minW: 120, minH: 80 });
+    check('组框缩放最小宽度钳制', rz3.w === 120);
+    // 组内成员：中心在框内
+    const members = Logic.frameMembers({ x: 0, y: 0, w: 500, h: 500 }, [
+      { id: 'a', x: 100, y: 100, w: 100, h: 100 },
+      { id: 'b', x: 440, y: 100, w: 100, h: 100 },
+      { id: 'c', x: 900, y: 900, w: 100, h: 100 },
+    ]);
+    check('组内成员按中心判定', members.map((m) => m.id).join(',') === 'a,b');
+    check('组名字号钳制', Logic.clampTitleScale(200) === 96 && Logic.clampTitleScale(2) === 11);
+    // 三次确认：三步全过才执行，任一步取消中止
+    let steps = 0;
+    const okAll = await Logic.tripleConfirm(async () => { steps++; return true; });
+    check('三次确认：三步全过才执行', okAll === true && steps === 3);
+    steps = 0;
+    const okCancel = await Logic.tripleConfirm(async (step) => { steps++; return step < 2; });
+    check('三次确认：第二步取消即中止', okCancel === false && steps === 2);
+    // 语音状态机
+    let vs = Logic.voiceInitialState();
+    check('语音默认闭麦进厅、可听', vs.micOn === false && vs.listenOn === true);
+    vs = Logic.voiceReduce(vs, { type: 'join' });
+    vs = Logic.voiceReduce(vs, { type: 'mic-on' });
+    vs = Logic.voiceReduce(vs, { type: 'listen-off' });
+    check('语音话筒/音频开关独立', vs.micOn === true && vs.listenOn === false);
+    vs = Logic.voiceReduce(vs, { type: 'speaking', value: true });
+    check('语音说话状态', vs.speaking === true);
+    vs = Logic.voiceReduce(vs, { type: 'mic-off' });
+    check('闭麦清说话状态', vs.micOn === false && vs.speaking === false);
+    vs = Logic.voiceReduce(vs, { type: 'mic-denied' });
+    check('麦克风权限拒绝回闭麦', vs.micOn === false);
+    check('语音 offer 发起方确定性', Logic.voiceInitiator('a', 'b') === true && Logic.voiceInitiator('b', 'a') === false);
+
+    // 身份清理段已删掉乙/丙，重新加入
+    const joinB2 = (await api.post('/api/join', { name: '乙二' })).body.member;
+    const joinC2 = (await api.post('/api/join', { name: '丙二' })).body.member;
+    const vA = await connectClient(host.port, joinA, canvas1.id);
+    const vB = await connectClient(host.port, joinB2, canvas1.id);
+    const vC = await connectClient(host.port, joinC2, canvas2.id);
+    // 组 op 同步：frame.add/update（缩放/改色/字号）同房间收到、落盘
+    vA.clear(); vB.clear();
+    vA.send({ t: 'op', canvasId: canvas1.id, opId: 'frame-1',
+      op: { kind: 'frame.add', frame: { id: 'frame_test', title: '资产组', x: 0, y: 0, w: 600, h: 420, color: '#ff6b81', titleColor: '#ffd54f', titleScale: 28 } } });
+    const frameAdd = await vB.waitFor((m) => m.t === 'op' && m.op.kind === 'frame.add', 'B 收到 frame.add');
+    check('组创建同步（含颜色/字号）', frameAdd.op.frame.titleScale === 28 && frameAdd.op.frame.color === '#ff6b81');
+    vA.send({ t: 'op', canvasId: canvas1.id, opId: 'frame-2',
+      op: { kind: 'frame.update', id: 'frame_test', patch: { x: 50, y: 60, w: 900, h: 600, color: '#3ddc84', titleScale: 40 } } });
+    const frameUpd = await vB.waitFor((m) => m.t === 'op' && m.op.kind === 'frame.update' && m.opId === 'frame-2', 'B 收到 frame.update');
+    check('组缩放/改色/字号同步', frameUpd.op.patch.w === 900 && frameUpd.op.patch.color === '#3ddc84' && frameUpd.op.patch.titleScale === 40);
+
+    // 语音信令：名册广播、信令只到同房间目标、异房间收不到
+    vA.clear(); vB.clear(); vC.clear();
+    vA.send({ t: 'voice.state', canvasId: canvas1.id, micOn: true, listenOn: true, speaking: true });
+    const roster = await vB.waitFor((m) => m.t === 'voice.roster' &&
+      (m.members || []).some((x) => x.memberId === joinA.id && x.micOn && x.speaking), 'B 收到语音名册');
+    check('语音名册广播开麦/说话状态', !!roster);
+    vA.send({ t: 'voice.signal', canvasId: canvas1.id, to: joinB2.id,
+      signal: { description: { type: 'offer', sdp: 'v=0 test' } } });
+    const sig = await vB.waitFor((m) => m.t === 'voice.signal' && m.from === joinA.id, 'B 收到语音信令');
+    check('语音信令转发到目标成员', sig.signal.description.type === 'offer');
+    await sleep(300);
+    check('异画布收不到语音信令/名册',
+      vC.count((m) => m.t === 'voice.signal' || m.t === 'voice.roster') === 0);
+    vA.send({ t: 'voice.state', canvasId: canvas1.id, micOn: false, listenOn: false, speaking: false });
+    await vB.waitFor((m) => m.t === 'voice.roster' &&
+      (m.members || []).some((x) => x.memberId === joinA.id && !x.micOn && x.listenOn === false), 'B 收到闭麦/静音名册');
+    check('语音闭麦+静音状态同步', true);
+
+    // 文档解析：txt / docx / xlsx 样例（含注入文本只作纯文本）
+    const txtDoc = await Doc.parseDocument(Buffer.from('第一行\n第二行 <script>alert(1)</script>\n', 'utf8'), '提示词.txt');
+    check('txt 解析全文', txtDoc.type === 'txt' && txtDoc.blocks.length >= 2 &&
+      txtDoc.blocks[1].text.includes('<script>'));
+    const docxBuf = await zipBuffer([
+      { name: 'word/document.xml', data: Buffer.from(
+        '<?xml version="1.0"?><w:document xmlns:w="x" xmlns:r="y"><w:body>' +
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>示例剧本第一集</w:t></w:r></w:p>' +
+        '<w:p><w:r><w:t>场景：雪夜 &lt;script&gt;alert(1)&lt;/script&gt;</w:t></w:r></w:p>' +
+        '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>角色</w:t></w:r></w:p></w:tc>' +
+        '<w:tc><w:p><w:r><w:t>主角甲</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+        '</w:body></w:document>', 'utf8') },
+    ]);
+    const docxDoc = await Doc.parseDocument(docxBuf, '剧本.docx');
+    check('docx 解析标题/段落/表格', docxDoc.blocks[0].kind === 'h' &&
+      docxDoc.blocks[0].text === '示例剧本第一集' &&
+      docxDoc.blocks.some((b) => b.kind === 'table' && b.rows[0][1] === '主角甲'));
+    check('docx 注入文本保持纯文本', docxDoc.blocks[1].text.includes('<script>alert(1)</script>'));
+    const xlsxBuf = await zipBuffer([
+      { name: 'xl/workbook.xml', data: Buffer.from(
+        '<workbook xmlns:r="y"><sheets><sheet name="分镜表" r:id="rId1"/><sheet name="资产" r:id="rId2"/></sheets></workbook>', 'utf8') },
+      { name: 'xl/_rels/workbook.xml.rels', data: Buffer.from(
+        '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/>' +
+        '<Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>', 'utf8') },
+      { name: 'xl/sharedStrings.xml', data: Buffer.from(
+        '<sst><si><t>镜号</t></si><si><t>雪夜屋顶</t></si></sst>', 'utf8') },
+      { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(
+        '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1"><v>3.5</v></c></row></sheetData></worksheet>', 'utf8') },
+      { name: 'xl/worksheets/sheet2.xml', data: Buffer.from(
+        '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>角色资产</t></is></c></row></sheetData></worksheet>', 'utf8') },
+    ]);
+    const xlsxDoc = await Doc.parseDocument(xlsxBuf, '分镜.xlsx');
+    check('xlsx 多工作表解析', xlsxDoc.sheets.length === 2 && xlsxDoc.sheets[0].name === '分镜表' &&
+      xlsxDoc.sheets[0].rows[0].join('|') === '镜号|雪夜屋顶|3.5' &&
+      xlsxDoc.sheets[1].rows[0][0] === '角色资产');
+    // 双模式分页：长文档切多页、工作表按行切页
+    const longBlocks = Array.from({ length: 60 }, (_, i) => ({ kind: 'p', text: '第' + i + '段 ' + '字'.repeat(120) }));
+    const pages = Doc.paginate(longBlocks);
+    check('翻页模式分页', pages.length > 3 && pages.flat().length === 60, `页数=${pages.length}`);
+    const sheetPages = Doc.paginate([{ kind: 'sheet', name: '表', rows: Array.from({ length: 100 }, (_, i) => [String(i)]) }]);
+    check('工作表按行分页', sheetPages.length === 3 && sheetPages[1][0].rowStart === 42);
+    // 文档上传 kind/previewable + 原文件下载不变
+    const docUp = await api.upload('剧本.docx', joinA.id, docxBuf);
+    check('docx 上传 kind=doc 可预览', docUp.body.kind === 'doc' && docUp.body.previewable === true,
+      JSON.stringify({ kind: docUp.body.kind, previewable: docUp.body.previewable }));
+    const docDl = Buffer.from(await (await fetch(`${base}/files/${docUp.body.fileId}?download=1`)).arrayBuffer());
+    check('文档原文件下载字节不变', sha256(docDl) === sha256(docxBuf));
+    const xlsxUp = await api.upload('分镜.xlsx', joinA.id, xlsxBuf);
+    check('xlsx 上传 kind=doc 可预览', xlsxUp.body.kind === 'doc' && xlsxUp.body.previewable === true);
+
+    // 真实规模模拟：56 张卡 + 文档卡 + 组，同屏数据完整同步落盘
+    vA.clear(); vB.clear();
+    for (let i = 0; i < 56; i++) {
+      vA.send({ t: 'op', canvasId: canvas1.id, opId: 'bulk-' + i,
+        op: { kind: 'card.add', card: { id: 'bulk_' + i, kind: i % 7 === 0 ? 'doc' : 'image',
+          fileId: i % 7 === 0 ? docUp.body.fileId : undefined,
+          docType: i % 7 === 0 ? 'docx' : undefined, docMode: i % 7 === 0 ? 'page' : undefined,
+          x: (i % 8) * 380, y: Math.floor(i / 8) * 320, w: 340, h: 260 } } });
+    }
+    await waitUntil(async () => {
+      const c = (await api.get(`/api/canvas/${canvas1.id}`)).body;
+      return c.cards.filter((x) => x.id.startsWith('bulk_')).length === 56;
+    }, 15000, 200);
+    const bulkCanvas = (await api.get(`/api/canvas/${canvas1.id}`)).body;
+    check('真实规模 56 卡（含文档卡）落盘完整',
+      bulkCanvas.cards.filter((x) => x.id.startsWith('bulk_')).length === 56 &&
+      bulkCanvas.cards.some((x) => x.kind === 'doc' && x.docMode === 'page'));
+    const bulkGuides = Logic.alignmentGuides({ x: 382, y: 2, w: 340, h: 260 },
+      bulkCanvas.cards.filter((x) => x.id !== 'bulk_1'), 6);
+    check('真实规模下对齐虚线计算正确', bulkGuides.v.includes(380) && bulkGuides.h.includes(0));
+    vA.close(); vB.close(); vC.close();
   } finally {
     await host.stop();
   }

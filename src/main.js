@@ -1,7 +1,7 @@
 'use strict';
 /* Boundless Electron 主进程：窗口/托盘/开机自启/单实例/本地配置/主机模式/UDP 发现/IPC。
    零运行时依赖，只用 Electron 与 Node 内置模块。 */
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, shell, clipboard, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, shell, clipboard, nativeImage, session } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -142,6 +142,12 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+  // 语音厅麦克风：只放行 media（音频）权限，其余权限一律拒绝
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const audioOnly = permission === 'media' &&
+      (!details || !details.mediaTypes || details.mediaTypes.every((t) => t === 'audio'));
+    callback(!!audioOnly);
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.once('did-finish-load', () => {

@@ -2,6 +2,7 @@
 /* Boundless 画布：无限平移/缩放、卡片与分组框、框选、拖拽缩放、对齐、撤销、
    在场选中框、预览、右键菜单、导出、小地图、书签、视口裁剪渲染。 */
 (function () {
+  const Logic = window.BoundlessLogic;
   const vp = () => $('#viewport');
   const world = () => $('#world');
   const C = {
@@ -16,6 +17,8 @@
     fullQueue: [], fullActive: 0, fullQueued: new Set(), fullRetries: new Map(),
     lastTransformAt: 0, settleTimer: null,
     playingVideos: new Set(), // 用户点了播放的视频卡 id；没点的永远不自动播
+    docCache: new Map(), // fileId -> {status, doc, error, objectUrls:[]}
+    docLocal: new Map(), // cardId -> {page, sheet} 本地翻页状态（模式本身随卡同步）
     forceFull: new Set(), // 缩略图缺失的文件 id：走原图队列加载，不直连风暴
   };
 
@@ -149,6 +152,7 @@
     if (card.kind === 'image') return /\.(jpe?g|png|webp|gif|bmp|svg)$/.test(name);
     if (card.kind === 'video') return /\.(mp4|webm)$/.test(name);
     if (card.kind === 'audio') return /\.(mp3|wav|ogg|m4a)$/.test(name);
+    if (card.kind === 'doc') return /\.(txt|docx|xlsx)$/.test(name);
     return false;
   }
   function cardBodyHTML(card) {
@@ -162,6 +166,7 @@
       return `<div class="note-box" style="background:${esc(card.color || '#3a3520')}">${esc(card.text || '')}</div>`;
     }
     if (card.kind === 'text') return `<div class="text-box">${esc(card.text || '')}</div>`;
+    if (card.kind === 'doc') return docCardHTML(card);
     if (!card.fileId || !isPreviewable(card)) {
       return `<div class="only-dl">${ICONS.file}<div>${esc(cardTitle(card))}</div>
         <div class="hint">这个格式不能在线预览，右键下载原文件看</div><span class="tag">仅下载</span></div>`;
@@ -184,6 +189,146 @@
     }
     return `<div class="only-dl">${ICONS.file}<div>${esc(cardTitle(card))}</div></div>`;
   }
+  /* ---------- 文档卡（txt/docx/xlsx）：全览 / 翻页双模式 ---------- */
+  function docModeOf(card) { return card.docMode === 'page' ? 'page' : 'fit'; }
+  function docLocalOf(card) {
+    if (!C.docLocal.has(card.id)) C.docLocal.set(card.id, { page: 0, sheet: 0 });
+    return C.docLocal.get(card.id);
+  }
+  function ensureDocLoaded(card) {
+    if (!card.fileId || C.docCache.has(card.fileId)) return;
+    const entry = { status: 'loading', doc: null, error: null, objectUrls: [] };
+    C.docCache.set(card.fileId, entry);
+    (async () => {
+      try {
+        const meta = B.metaOf(card);
+        if (meta.size && meta.size > window.BoundlessDoc.LIMITS.fileBytes) {
+          entry.status = 'toolarge';
+        } else {
+          const r = await fetch(B.fileUrl(card.fileId));
+          if (!r.ok) throw new Error('下载文档失败（' + r.status + '）');
+          const buf = await r.arrayBuffer();
+          entry.doc = await window.BoundlessDoc.parseDocument(new Uint8Array(buf), meta.name || card.name || '');
+          entry.status = entry.doc.tooLarge ? 'toolarge' : 'ready';
+          // docx 内嵌图片转 blob URL（只在本机内存，不出内网）
+          for (const b of entry.doc.blocks || []) {
+            if (b.kind === 'image' && b.bytes) {
+              b.url = URL.createObjectURL(new Blob([b.bytes], { type: b.mime }));
+              entry.objectUrls.push(b.url);
+              delete b.bytes;
+            }
+          }
+        }
+      } catch (e) {
+        entry.status = 'error';
+        entry.error = (e && e.message) || String(e);
+      }
+      // 只重渲染用到这个文件的卡
+      for (const c of B.cards.values()) {
+        if (c.fileId === card.fileId) { const el = C.els.get(c.id); if (el) el._sig = ''; }
+      }
+      renderAll();
+      const pv = $('#preview');
+      if (pv && !pv.classList.contains('hidden') && pv.querySelector('.preview-doc')) previewCard(card);
+    })();
+  }
+  function docBlockHTML(b) {
+    if (b.kind === 'h') return `<div class="doc-h doc-h${b.level || 1}">${esc(b.text)}</div>`;
+    if (b.kind === 'image') return b.url ? `<img class="doc-img" src="${esc(b.url)}" alt="">` : '';
+    if (b.kind === 'table' || b.kind === 'sheet') {
+      const rows = b.rows || [];
+      if (!rows.length) return '<div class="doc-empty">（空表）</div>';
+      return `<table class="doc-table">${rows.map((row, i) =>
+        `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('')}</table>`;
+    }
+    return `<div class="doc-p">${esc(b.text || '') || '&nbsp;'}</div>`;
+  }
+  function docCardHTML(card) {
+    const mode = docModeOf(card);
+    const local = docLocalOf(card);
+    const entry = card.fileId ? C.docCache.get(card.fileId) : null;
+    const head = `<div class="doc-bar">
+        <button class="doc-btn" data-doc-act="mode" title="切换全览/翻页">${mode === 'fit' ? '全览' : '翻页'}</button>
+        <span class="doc-type">${esc((card.docType || '').toUpperCase() || '文档')}</span>
+      </div>`;
+    if (!entry || entry.status === 'loading') {
+      ensureDocLoaded(card);
+      return head + '<div class="doc-msg">正在打开文档…</div>';
+    }
+    if (entry.status === 'toolarge') {
+      return head + '<div class="doc-msg">文档太大，不在线预览，右键下载原文件看</div>';
+    }
+    if (entry.status === 'error') {
+      return head + `<div class="doc-msg">打开失败：${esc(entry.error)}<br>可右键下载原文件看</div>`;
+    }
+    const doc = entry.doc;
+    let body = '';
+    let foot = '';
+    if (doc.type === 'xlsx') {
+      const sheets = doc.sheets || [];
+      local.sheet = Math.min(local.sheet, Math.max(0, sheets.length - 1));
+      const sheet = sheets[local.sheet] || { name: '', rows: [] };
+      foot = `<div class="doc-foot">${sheets.map((sh, i) =>
+        `<button class="doc-btn ${i === local.sheet ? 'on' : ''}" data-doc-act="sheet" data-i="${i}">${esc(sh.name)}</button>`).join('')}</div>`;
+      if (mode === 'fit') {
+        body = `<div class="doc-fit"><div class="doc-fit-inner">${docBlockHTML({ kind: 'sheet', rows: sheet.rows })}</div></div>`;
+      } else {
+        const pages = window.BoundlessDoc.paginate([{ kind: 'sheet', name: sheet.name, rows: sheet.rows }]);
+        local.page = Math.min(local.page, pages.length - 1);
+        body = `<div class="doc-page">${pages[local.page].map(docBlockHTML).join('')}</div>`;
+        foot += docPagerHTML(local.page, pages.length);
+      }
+    } else if (mode === 'fit') {
+      body = `<div class="doc-fit"><div class="doc-fit-inner">${(doc.blocks || []).map(docBlockHTML).join('')}</div></div>`;
+    } else {
+      const pages = window.BoundlessDoc.paginate(doc.blocks || []);
+      local.page = Math.min(local.page, pages.length - 1);
+      body = `<div class="doc-page">${pages[local.page].map(docBlockHTML).join('')}</div>`;
+      foot = docPagerHTML(local.page, pages.length);
+    }
+    const trunc = doc.truncated ? '<div class="doc-trunc">内容过长，预览已截断，原文件完整</div>' : '';
+    return head + body + trunc + foot;
+  }
+  function docPagerHTML(page, total) {
+    return `<div class="doc-foot doc-pager">
+      <button class="doc-btn" data-doc-act="prev" ${page <= 0 ? 'disabled' : ''}>上一页</button>
+      <span>${page + 1} / ${total}</span>
+      <button class="doc-btn" data-doc-act="next" ${page >= total - 1 ? 'disabled' : ''}>下一页</button>
+    </div>`;
+  }
+  /* 全览模式：把整篇内容缩进卡里（字小但全有）。渲染后按实际尺寸算缩放。 */
+  function fitDocCards() {
+    for (const card of B.cards.values()) {
+      if (card.kind !== 'doc' || docModeOf(card) !== 'fit') continue;
+      const el = C.els.get(card.id);
+      if (!el || el.style.display === 'none') continue;
+      const fit = el.querySelector('.doc-fit');
+      const inner = el.querySelector('.doc-fit-inner');
+      if (!fit || !inner) continue;
+      inner.style.transform = 'none';
+      const iw = inner.scrollWidth, ih = inner.scrollHeight;
+      if (!iw || !ih) continue;
+      const scale = Math.min(1, fit.clientWidth / iw, fit.clientHeight / ih);
+      inner.style.transform = `scale(${scale})`;
+      inner.style.width = (fit.clientWidth / scale) + 'px';
+    }
+  }
+  function bindDocButtons(card, el) {
+    $$('[data-doc-act]', el).forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const local = docLocalOf(card);
+        const act = btn.dataset.docAct;
+        if (act === 'mode') {
+          patchCard(card, { docMode: docModeOf(card) === 'fit' ? 'page' : 'fit' }, true);
+        } else if (act === 'prev') { local.page = Math.max(0, local.page - 1); el._sig = ''; renderAll(); }
+        else if (act === 'next') { local.page += 1; el._sig = ''; renderAll(); }
+        else if (act === 'sheet') { local.sheet = Number(btn.dataset.i) || 0; local.page = 0; el._sig = ''; renderAll(); }
+      });
+    });
+  }
+
   function renderCard(card) {
     let el = C.els.get(card.id);
     if (!el) {
@@ -194,7 +339,10 @@
       C.els.set(card.id, el);
       el._sig = '';
     }
+    const docLocal = card.kind === 'doc' ? docLocalOf(card) : null;
     const sig = [card.kind, card.fileId, card.text, card.color, card.locked, card.name,
+      card.docMode, docLocal ? docLocal.page + ':' + docLocal.sheet : '',
+      card.kind === 'doc' && card.fileId && C.docCache.get(card.fileId) ? C.docCache.get(card.fileId).status : '',
       C.tempCards.has(card.id) ? Math.round((C.tempCards.get(card.id).progress || 0) * 20) : ''].join('|');
     el.style.left = card.x + 'px'; el.style.top = card.y + 'px';
     el.style.width = card.w + 'px'; el.style.height = card.h + 'px';
@@ -228,6 +376,7 @@
           toggleVideoCard(card);
         });
       }
+      if (card.kind === 'doc') bindDocButtons(card, el);
       const head = $('.card-head', el);
       head.addEventListener('dragstart', (e) => {
         e.preventDefault();
@@ -239,6 +388,12 @@
     }
     return el;
   }
+  function hexA(hex, alpha) {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex || '');
+    if (!m) return 'rgba(79,140,255,' + alpha + ')';
+    const n = parseInt(m[1], 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  }
   function renderFrame(frame) {
     let el = C.frameEls.get(frame.id);
     if (!el) {
@@ -249,12 +404,17 @@
       C.frameEls.set(frame.id, el);
     }
     const color = frame.color || '#4f8cff';
+    const titleColor = frame.titleColor || color;
+    const titleScale = Logic.clampTitleScale(frame.titleScale);
     el.style.left = frame.x + 'px'; el.style.top = frame.y + 'px';
     el.style.width = frame.w + 'px'; el.style.height = frame.h + 'px';
     el.style.borderColor = color;
+    // 填充非常透：只留边框+名字，不挡观感
+    el.style.background = hexA(color, 0.05);
     el.classList.toggle('locked', !!frame.locked);
     el.classList.toggle('selected', C.selectedFrame === frame.id);
-    el.innerHTML = `<div class="frame-title" style="background:${esc(color)};color:#fff">${esc(frame.title || '分组')}</div>`;
+    el.innerHTML = `<div class="frame-title" style="background:${esc(titleColor)};color:#fff;font-size:${titleScale}px;top:${-titleScale - 12}px" title="拖动标题移动整组；拖右下角改字号">${esc(frame.title || '分组')}<span class="frame-title-resize" title="拖动改组名字号"></span></div>
+      ${['nw','n','ne','e','se','s','sw','w'].map(d => `<div class="resize-handle frame-handle rh-${d}" data-dir="${d}"></div>`).join('')}`;
     return el;
   }
   function renderAll() {
@@ -265,6 +425,7 @@
     for (const [id, el] of C.els) if (!B.cards.has(id)) { el.remove(); C.els.delete(id); C.playingVideos.delete(id); }
     $('#emptyHint').classList.toggle('hidden', B.cards.size > 0 || !B.canvas);
     cullAndPlay();
+    fitDocCards();
     drawMinimap();
     positionSelToolbar();
     renderRemoteSelects();
@@ -437,6 +598,10 @@
       if (!f) { bar.classList.add('hidden'); return; }
       items = [
         { label: '改标题', fn: () => renameFrame(f) },
+        { label: '框色', fn: () => frameColorMenu(f, 'color') },
+        { label: '字色', fn: () => frameColorMenu(f, 'titleColor') },
+        { label: '字号+', fn: () => patchFrame(f, { titleScale: Logic.clampTitleScale((f.titleScale || 15) + 4) }, true) },
+        { label: '字号−', fn: () => patchFrame(f, { titleScale: Logic.clampTitleScale((f.titleScale || 15) - 4) }, true) },
         { label: f.locked ? '解锁' : '锁定', fn: () => patchFrame(f, { locked: !f.locked }, true) },
         { label: '删除分组框', fn: () => doOp({ kind: 'frame.delete', id: f.id }, { kind: 'frame.add', frame: f }) },
       ];
@@ -607,6 +772,25 @@
     if (card.kind === 'image' && card.fileId) inner = `<img src="${B.fileUrl(card.fileId)}">`;
     else if (card.kind === 'video' && card.fileId) inner = `<video src="${B.fileUrl(card.fileId)}" controls autoplay playsinline></video>`;
     else if (card.kind === 'audio' && card.fileId) inner = `<div class="preview-box"><div>${esc(cardTitle(card))}</div><audio src="${B.fileUrl(card.fileId)}" controls autoplay></audio></div>`;
+    else if (card.kind === 'doc' && card.fileId) {
+      ensureDocLoaded(card);
+      const entry = C.docCache.get(card.fileId);
+      let docInner = '<div class="doc-msg">正在打开文档…</div>';
+      if (entry && entry.status === 'ready') {
+        const doc = entry.doc;
+        if (doc.type === 'xlsx') {
+          docInner = (doc.sheets || []).map((sh) =>
+            `<div class="doc-h doc-h2">${esc(sh.name)}</div>` + docBlockHTML({ kind: 'sheet', rows: sh.rows })).join('');
+        } else {
+          docInner = (doc.blocks || []).map(docBlockHTML).join('');
+        }
+      } else if (entry && entry.status === 'error') {
+        docInner = `<div class="doc-msg">打开失败：${esc(entry.error)}</div>`;
+      } else if (entry && entry.status === 'toolarge') {
+        docInner = '<div class="doc-msg">文档太大，不在线预览，下载原文件看</div>';
+      }
+      inner = `<div class="preview-doc">${docInner}</div>`;
+    }
     else if (card.kind === 'note' || card.kind === 'text') inner = `<div class="preview-box" style="background:#26272f;padding:34px;border-radius:14px;max-width:640px;white-space:pre-wrap">${esc(card.text || '')}</div>`;
     else { downloadCards([card]); return; }
     B.pauseAllBoardVideos();
@@ -654,7 +838,9 @@
     const p = at || centerWorld();
     const frame = {
       id: uid(), title: '新分组', x: Math.round(p.x - 300), y: Math.round(p.y - 210),
-      w: 600, h: 420, color: (B.me && B.me.color) || '#4f8cff', locked: false, createdBy: B.me.id,
+      w: 600, h: 420, color: (B.me && B.me.color) || '#4f8cff',
+      titleColor: (B.me && B.me.color) || '#4f8cff', titleScale: 15,
+      locked: false, createdBy: B.me.id,
     };
     doOp({ kind: 'frame.add', frame }, { kind: 'frame.delete', id: frame.id });
     setSelected([], frame.id);
@@ -662,6 +848,16 @@
   async function renameFrame(frame) {
     const title = await B.askText('分组框标题', frame.title);
     if (title) patchFrame(frame, { title }, true);
+  }
+  function frameColorMenu(frame, field) {
+    const colors = ['#4f8cff', '#ff6b81', '#ffb347', '#3ddc84', '#b388ff', '#4dd0e1', '#ff8a65', '#ffd54f', '#f06292', '#ffffff'];
+    B.showContextMenu(innerWidth / 2 - 90, 70, [
+      { head: field === 'color' ? '组框颜色' : '组名颜色' },
+      ...colors.map((c) => ({
+        label: (frame[field] === c ? '● ' : '○ ') + c,
+        fn: () => patchFrame(frame, { [field]: c }, true),
+      })),
+    ]);
   }
   function editCardText(card) {
     const el = C.els.get(card.id);
@@ -682,6 +878,7 @@
   /* ---------- 上传到画布 ---------- */
   function fitSize(kind, w, h) {
     if (kind === 'audio') return { w: 300, h: 150 };
+    if (kind === 'doc') return { w: 430, h: 540 };
     if (!w || !h) return { w: 320, h: 240 };
     const width = 340;
     return { w: width, h: Math.max(90, Math.min(560, Math.round(width * h / w))) };
@@ -696,7 +893,8 @@
       i++;
       const tempId = 'tmp-' + uid();
       const tempCard = {
-        id: tempId, kind: kind === 'file' ? 'image' : kind, x: pos.x, y: pos.y, w: 340, h: 240,
+        id: tempId, kind: kind === 'file' ? 'image' : kind, x: pos.x, y: pos.y,
+        w: kind === 'doc' ? 430 : 340, h: kind === 'doc' ? 540 : 240,
         z: nextZ(), locked: false, createdBy: B.me.id, name: file.name,
       };
       B.cards.set(tempId, tempCard);
@@ -729,6 +927,8 @@
             name: file.name, width: dims.width || meta.width, height: dims.height || meta.height,
             duration: dims.duration || meta.duration, size: file.size,
             previewable: B.previewableOf(file, kind),
+            docType: kind === 'doc' ? window.BoundlessDoc.docTypeOf(file.name) : undefined,
+            docMode: kind === 'doc' ? 'fit' : undefined,
           });
           setSelected([card.id]);
         } catch (e) {
@@ -748,6 +948,9 @@
       x: Math.round(p.x - size.w / 2), y: Math.round(p.y - size.h / 2),
       w: size.w, h: size.h, locked: false,
       width: meta.width, height: meta.height, duration: meta.duration,
+      size: meta.size, previewable: meta.previewable,
+      docType: kind === 'doc' ? window.BoundlessDoc.docTypeOf(asset.name || meta.name || '') : undefined,
+      docMode: kind === 'doc' ? 'fit' : undefined,
     });
     setSelected([card.id]);
   }
@@ -786,6 +989,32 @@
     if (!card.groupId) return [card];
     return [...B.cards.values()].filter(c => c.groupId === card.groupId);
   }
+  /* 对齐虚线：拖动时与其它卡/组框边缘或中心对齐就画虚线参照，松手消失，不吸附。 */
+  function drawGuides(movingBox, excludeIds) {
+    const layer = $('#guideLayer');
+    if (!layer) return;
+    const others = [
+      ...[...B.cards.values()].filter((c) => !excludeIds.has(c.id)),
+      ...[...B.frames.values()].filter((f) => !excludeIds.has('f' + f.id)),
+    ];
+    const guides = Logic.alignmentGuides(movingBox, others, 6 / C.scale);
+    const vr = viewRect(0);
+    let html = '';
+    for (const x of guides.v) {
+      const sx = C.tx + x * C.scale;
+      html += `<div class="guide guide-v" style="left:${sx}px"></div>`;
+    }
+    for (const y of guides.h) {
+      const sy = C.ty + y * C.scale;
+      html += `<div class="guide guide-h" style="top:${sy}px"></div>`;
+    }
+    layer.innerHTML = html;
+    void vr;
+  }
+  function clearGuides() {
+    const layer = $('#guideLayer');
+    if (layer) layer.innerHTML = '';
+  }
   function onPointerDown(e) {
     if (!B.canvas || e.target.closest('#toolbar,#zoomBar,#minimap,#selToolbar,#uploadQueue')) return;
     if (e.button === 2) return; // 右键走 contextmenu
@@ -799,6 +1028,31 @@
     }
     if (e.button !== 0) return;
     const resizeEl = e.target.closest('.resize-handle');
+    const frameEl = e.target.closest('.frame');
+    if (resizeEl && frameEl && !e.target.closest('.card')) {
+      const frame = B.frames.get(frameEl.dataset.id);
+      if (frame && !frame.locked) {
+        setSelected([], frame.id);
+        C.drag = {
+          type: 'frame-resize', frame, start: p, dir: resizeEl.dataset.dir || 'se',
+          x: frame.x, y: frame.y, w: frame.w, h: frame.h, moved: false, lastSent: 0,
+        };
+        e.preventDefault();
+        return;
+      }
+    }
+    if (e.target.closest('.frame-title-resize') && frameEl) {
+      const frame = B.frames.get(frameEl.dataset.id);
+      if (frame && !frame.locked) {
+        setSelected([], frame.id);
+        C.drag = {
+          type: 'frame-title-resize', frame, startClientY: e.clientY,
+          titleScale: Logic.clampTitleScale(frame.titleScale), moved: false, lastSent: 0,
+        };
+        e.preventDefault();
+        return;
+      }
+    }
     const card = cardAt(e);
     if (resizeEl && card && !card.locked) {
       C.drag = {
@@ -839,8 +1093,7 @@
     if (frame && e.target.closest('.frame-title')) {
       setSelected([], frame.id);
       if (!frame.locked) {
-        const inside = [...B.cards.values()].filter(c =>
-          c.x >= frame.x && c.y >= frame.y && c.x + c.w <= frame.x + frame.w && c.y + c.h <= frame.y + frame.h && !c.locked);
+        const inside = Logic.frameMembers(frame, [...B.cards.values()]).filter(c => !c.locked);
         C.drag = {
           type: 'frame-move', start: p, moved: false, lastSent: 0, frame,
           fx: frame.x, fy: frame.y,
@@ -877,6 +1130,13 @@
         d.frame.x = Math.round(d.fx + dx); d.frame.y = Math.round(d.fy + dy);
         renderFrame(d.frame);
       }
+      // 对齐虚线参照（不吸附，坐标照常跟手）
+      const movingItems = d.type === 'frame-move' ? [d.frame] : d.items.map((it) => it.card);
+      if (movingItems.length) {
+        const exclude = new Set(d.items.map((it) => it.card.id));
+        if (d.type === 'frame-move') exclude.add('f' + d.frame.id);
+        drawGuides(bbox(movingItems), exclude);
+      }
       positionSelToolbar();
       // 拖动中合并发送，不刷爆主机
       const now = Date.now();
@@ -912,6 +1172,30 @@
         el.style.width = card.w + 'px'; el.style.height = card.h + 'px';
       }
       positionSelToolbar();
+    } else if (d.type === 'frame-resize') {
+      const dx = p.x - d.start.x, dy = p.y - d.start.y;
+      d.moved = true;
+      const r = Logic.resizeRect({ x: d.x, y: d.y, w: d.w, h: d.h }, d.dir, dx, dy, { minW: 120, minH: 80 });
+      Object.assign(d.frame, r);
+      renderFrame(d.frame);
+      drawGuides(d.frame, new Set(['f' + d.frame.id]));
+      positionSelToolbar();
+      const now = Date.now();
+      if (now - d.lastSent > 120) {
+        d.lastSent = now;
+        B.wsSend({ t: 'op', canvasId: B.canvas.id, op: { kind: 'frame.update', id: d.frame.id, patch: r }, opId: uid() });
+      }
+    } else if (d.type === 'frame-title-resize') {
+      const dy = e.clientY - d.startClientY;
+      d.moved = true;
+      d.frame.titleScale = Logic.clampTitleScale(d.titleScale + dy / Math.max(C.scale, 0.2));
+      renderFrame(d.frame);
+      positionSelToolbar();
+      const now = Date.now();
+      if (now - d.lastSent > 120) {
+        d.lastSent = now;
+        B.wsSend({ t: 'op', canvasId: B.canvas.id, op: { kind: 'frame.update', id: d.frame.id, patch: { titleScale: d.frame.titleScale } }, opId: uid() });
+      }
     } else if (d.type === 'marquee') {
       const r = vp().getBoundingClientRect();
       const x1 = Math.min(d.startClient.x, e.clientX) - r.left, y1 = Math.min(d.startClient.y, e.clientY) - r.top;
@@ -931,6 +1215,7 @@
   function onPointerUp() {
     const d = C.drag;
     C.drag = null;
+    clearGuides();
     vp().classList.remove('panning');
     if (!d) return;
     if (d.type === 'marquee') {
@@ -946,6 +1231,14 @@
         sendOp({ kind: 'frame.update', id: d.frame.id, patch: { x: d.frame.x, y: d.frame.y } },
           { kind: 'frame.update', id: d.frame.id, patch: { x: d.fx, y: d.fy } });
       }
+      renderAll();
+    } else if (d.type === 'frame-resize' && d.moved) {
+      sendOp({ kind: 'frame.update', id: d.frame.id, patch: { x: d.frame.x, y: d.frame.y, w: d.frame.w, h: d.frame.h } },
+        { kind: 'frame.update', id: d.frame.id, patch: { x: d.x, y: d.y, w: d.w, h: d.h } });
+      renderAll();
+    } else if (d.type === 'frame-title-resize' && d.moved) {
+      sendOp({ kind: 'frame.update', id: d.frame.id, patch: { titleScale: d.frame.titleScale } },
+        { kind: 'frame.update', id: d.frame.id, patch: { titleScale: d.titleScale } });
       renderAll();
     } else if (d.type === 'resize' && d.moved) {
       sendOp({ kind: 'card.update', id: d.card.id, patch: { x: d.card.x, y: d.card.y, w: d.card.w, h: d.card.h, updatedBy: B.me.id, updatedAt: Date.now() } },
@@ -969,7 +1262,7 @@
   function newCardMenu(x, y, at) {
     B.showContextMenu(x, y, [
       { head: '新建' },
-      { label: '上传图片 / 视频 / 音频', fn: () => pickFiles(at) },
+      { label: '上传图片 / 视频 / 音频 / 文档', fn: () => pickFiles(at) },
       { label: '上传整个文件夹', fn: () => { pendingPickAt = at; $('#folderPicker').click(); } },
       { label: '便签', kbd: 'N', fn: () => newNote(at, 'note') },
       { label: '文字', kbd: 'T', fn: () => newNote(at, 'text') },
@@ -993,6 +1286,10 @@
       const items = [];
       if (cards.length === 1) {
         items.push({ label: '全屏预览', fn: () => previewCard(card) });
+        if (card.kind === 'doc') {
+          items.push({ label: docModeOf(card) === 'fit' ? '切到翻页模式' : '切到全览模式',
+            fn: () => patchCard(card, { docMode: docModeOf(card) === 'fit' ? 'page' : 'fit' }, true) });
+        }
         if (card.kind === 'video') items.push({ label: '一起看（邀请同画布的人）', fn: () => inviteWatch(card) });
       }
       items.push(
@@ -1009,6 +1306,8 @@
       setSelected([], frame.id);
       B.showContextMenu(e.clientX, e.clientY, [
         { label: '改标题', fn: () => renameFrame(frame) },
+        { label: '组框颜色…', fn: () => frameColorMenu(frame, 'color') },
+        { label: '组名颜色…', fn: () => frameColorMenu(frame, 'titleColor') },
         { label: frame.locked ? '解锁分组框' : '锁定分组框', fn: () => patchFrame(frame, { locked: !frame.locked }, true) },
         { label: '删除分组框（卡片保留）', danger: true, fn: () => doOp({ kind: 'frame.delete', id: frame.id }, { kind: 'frame.add', frame }) },
       ]);
@@ -1088,7 +1387,8 @@
     for (const f of B.frames.values()) {
       ctx.strokeStyle = f.color || '#4f8cff'; ctx.lineWidth = 2;
       ctx.strokeRect(X(f.x), Y(f.y), f.w * scale, f.h * scale);
-      ctx.fillStyle = f.color || '#4f8cff'; ctx.font = `${Math.max(12, 15 * scale)}px sans-serif`;
+      ctx.fillStyle = f.titleColor || f.color || '#4f8cff';
+      ctx.font = `${Math.max(12, Logic.clampTitleScale(f.titleScale) * scale)}px sans-serif`;
       ctx.fillText(f.title || '', X(f.x) + 6, Y(f.y) - 8);
     }
     for (const card of cards.sort((a, b) => (a.z || 0) - (b.z || 0))) {

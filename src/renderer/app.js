@@ -19,11 +19,15 @@ const ICONS = {
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 2h8l5 5v15H6z"/><path d="M14 2v5h5"/></svg>',
   expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
   compress: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>',
+  micOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3M4 4l16 16"/></svg>',
+  speaker: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 10v4h3l5 4V6l-5 4H4z"/><path d="M15.5 9a4.5 4.5 0 010 6M18 6.5a8 8 0 010 11"/></svg>',
+  speakerOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 10v4h3l5 4V6l-5 4H4z"/><path d="M16 9.5l5 5m0-5l-5 5"/></svg>',
   music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>',
 };
 
 const B = {
-  cfg: null, hostname: '', appVersion: '1.0.2',
+  cfg: null, hostname: '', appVersion: '1.0.3',
   space: null,           // {host,port,spaceName,memberId,isHost}
   me: null, members: [], projects: [], canvases: [], assets: [],
   canvas: null,          // 当前画布完整数据
@@ -106,7 +110,15 @@ function askChoice(title, items) { // items: [{label, sub, value}]
     $('#mCancel', c).onclick = () => { closeModal(); resolve(null); };
   });
 }
-B.askText = askText; B.askConfirm = askConfirm; B.askChoice = askChoice;
+/* 不可逆清除三次确认：连弹三次，后果逐次说清，三次都确认才执行。
+   点了三次还删，那就不是软件的缺陷了。 */
+async function askConfirmTriple(what, detail) {
+  return window.BoundlessLogic.tripleConfirm((step, total) => askConfirm(
+    step === 1 ? what : `${what}（第 ${step}/${total} 次确认）`,
+    window.BoundlessLogic.confirmStepText(step, total, what) + (detail ? ' ' + detail : ''),
+    step === total ? '确认执行' : '继续确认'));
+}
+B.askText = askText; B.askConfirm = askConfirm; B.askChoice = askChoice; B.askConfirmTriple = askConfirmTriple;
 
 function fmtSize(n) {
   if (!n && n !== 0) return '';
@@ -448,6 +460,12 @@ function handleWs(msg) {
         window.Canvas && Canvas.renderRemoteSelects();
       }
       break;
+    case 'voice.roster':
+      window.Voice && Voice.onRoster(msg);
+      break;
+    case 'voice.signal':
+      window.Voice && Voice.onSignal(msg);
+      break;
     case 'watch.invited':
       onWatchInvited(msg);
       break;
@@ -492,6 +510,7 @@ function setCurrentCanvas(canvas) {
   $('#canvasTitle').textContent = canvas.name || '画布';
   renderCanvasTree();
   window.Canvas && Canvas.onCanvasChanged(sameCanvas);
+  window.Voice && Voice.enterCanvas(canvas.id);
 }
 B.setCurrentCanvas = setCurrentCanvas;
 
@@ -596,9 +615,11 @@ async function refreshMembers() {
 function renderOnline() {
   const online = B.members.filter(m => m.online);
   const show = online.slice(0, 8);
-  $('#onlineAvatars').innerHTML = show.map(m => avatarHTML(m, 30)).join('') +
+  $('#onlineAvatars').innerHTML = show.map(m =>
+    `<span class="avatar-wrap" data-member="${esc(m.id)}" title="${esc(m.name)}">${avatarHTML(m, 30)}<span class="voice-badge"></span></span>`).join('') +
     (online.length > 8 ? `<span class="online-more">+${online.length - 8}</span>` : '');
   $$('#onlineAvatars video[data-offline]').forEach(v => v.pause());
+  window.Voice && Voice.renderBadges();
 }
 function renderMembers() {
   $('#memberCount').textContent = `${B.members.filter(m => m.online).length} 在线 / 共 ${B.members.length}`;
@@ -663,7 +684,7 @@ function renderAssets() {
     const kind = a.kind || meta.kind || '';
     const thumb = (kind === 'video' || kind === 'image')
       ? `<img class="asset-thumb" loading="lazy" decoding="async" data-file="${esc(a.fileId)}" data-kind="${esc(kind)}" src="${thumbUrl(a.fileId)}">`
-      : `<div style="height:74px;display:flex;align-items:center;justify-content:center;color:#9a9ba8">${kind === 'audio' ? '音频' : '文件'}</div>`;
+      : `<div style="height:74px;display:flex;align-items:center;justify-content:center;color:#9a9ba8">${kind === 'audio' ? '音频' : kind === 'doc' ? '文档' : '文件'}</div>`;
     const up = memberById(a.uploadedBy);
     return `<div class="asset-item" draggable="true" data-asset="${esc(a.id)}" title="拖进画布，或双击放到画布中心">
       ${thumb}<div class="an">${esc(a.name || meta.name || '资产')}${up ? ' · ' + esc(up.name) : ''}</div>
@@ -699,6 +720,7 @@ function kindOfFile(file) {
   if (t.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|svg|heic|tiff?|psd)$/.test(n)) return 'image';
   if (t.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi)$/.test(n)) return 'video';
   if (t.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac)$/.test(n)) return 'audio';
+  if (/\.(txt|docx|xlsx)$/.test(n)) return 'doc';
   return 'file';
 }
 function previewableOf(file, kind) {
@@ -706,6 +728,7 @@ function previewableOf(file, kind) {
   if (kind === 'image') return /\.(jpe?g|png|webp|gif|bmp|svg)$/.test(n);
   if (kind === 'video') return /\.(mp4|webm)$/.test(n) || file.type === 'video/mp4';
   if (kind === 'audio') return /\.(mp3|wav|ogg|m4a)$/.test(n);
+  if (kind === 'doc') return /\.(txt|docx|xlsx)$/.test(n);
   return false;
 }
 B.kindOfFile = kindOfFile; B.previewableOf = previewableOf;
@@ -876,9 +899,8 @@ async function showTrash() {
     }).join('');
     const clearBtn = $('#trashClearAll', body);
     if (clearBtn) clearBtn.onclick = async () => {
-      if (!await askConfirm('一键清空回收站',
-        `确定清空回收站里的全部 ${items.length} 项？清空后全部不可恢复，删掉的画布和卡片都找不回来了。`,
-        '清空')) return;
+      if (!await askConfirmTriple('一键清空回收站',
+        `回收站里共 ${items.length} 项，删掉的画布和卡片都找不回来了。`)) return;
       try {
         const r = await api('/api/trash/purge', { method: 'POST', body: JSON.stringify({ actorId: B.me.id }) });
         toast(`回收站已清空（${r.purged != null ? r.purged : items.length} 项）`);
@@ -890,7 +912,7 @@ async function showTrash() {
       toast('已恢复'); showTrash();
     });
     $$('[data-purge]', body).forEach(b => b.onclick = async () => {
-      if (!await askConfirm('彻底删除', '删了就恢复不回来了。', '彻底删除')) return;
+      if (!await askConfirmTriple('彻底删除这一项', '删了就恢复不回来了。')) return;
       await api('/api/trash/purge', { method: 'POST', body: JSON.stringify({ id: b.dataset.purge, actorId: B.me.id }) }).catch(e => toast(e.message));
       showTrash();
     });
@@ -1235,6 +1257,9 @@ function showHelp() {
     <span>全屏预览</span><span>双击卡片</span>
     <span>全屏沉浸（藏侧栏顶栏）</span><span>F11 / 顶栏「全屏」，Esc 退出</span>
     <span>下载原文件</span><span>右键卡片，或拖卡片标题出软件</span>
+    <span>分组框</span><span>拖标题整组移动，四边四角拉大小，标题角拖动改字号</span>
+    <span>团队语音</span><span>顶栏话筒开麦/闭麦，喇叭开关收听（默认闭麦）</span>
+    <span>文档卡</span><span>txt/docx/xlsx 拖进来预览，全览/翻页两种看法可切换</span>
     <span>这张速查表</span><span>?</span>
   </div><p class="hint" style="margin-top:16px">视频卡默认静音预览，点开才出声；一起看时房主控制进度。</p>`);
 }
@@ -1350,6 +1375,7 @@ function bindChrome() {
   $$('#toolbar button[data-tool="fullscreen"]').forEach(b => b.innerHTML = ICONS.expand);
   $('#drawerClose').onclick = () => $('#drawer').classList.add('hidden');
   $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
+  window.Voice && Voice.init();
   $('#btnBookmarks').onclick = (e) => window.Canvas && Canvas.bookmarkMenu(e);
   $('#btnExport').onclick = (e) => window.Canvas && Canvas.exportMenu(e);
 

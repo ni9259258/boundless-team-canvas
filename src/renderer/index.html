@@ -102,6 +102,8 @@
       <div id="canvasTitle">还没打开画布</div>
       <div id="onlineAvatars" class="online-avatars"></div>
       <div class="top-actions">
+        <button class="btn small voice-btn" id="btnVoiceMic" title="话筒开关"></button>
+        <button class="btn small voice-btn" id="btnVoiceListen" title="音频开关"></button>
         <button class="btn small" id="btnBookmarks">书签</button>
         <button class="btn small" id="btnExport">导出</button>
         <button class="btn small" id="btnTrash">回收站</button>
@@ -117,6 +119,7 @@
         <div id="frameLayer"></div>
         <div id="cardLayer"></div>
       </div>
+      <div id="guideLayer"></div>
       <div id="marquee" class="hidden"></div>
       <div id="emptyHint" class="hidden">双击空白新建 · 把文件拖进来 · Ctrl+V 粘贴图片</div>
       <div id="selToolbar" class="sel-toolbar hidden"></div>
@@ -159,7 +162,10 @@
 
 <script src="logo-data.js"></script>
 <script src="avatars.js"></script>
+<script src="canvas-logic.js"></script>
+<script src="docparse.js"></script>
 <script src="app.js"></script>
+<script src="voice.js"></script>
 <script src="canvas.js"></script>
 </body>
 </html>

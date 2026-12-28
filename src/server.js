@@ -39,13 +39,15 @@ const MIME = {
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.svg', '.avif', '.apng', '.heic', '.heif', '.tiff', '.tif', '.psd']);
 const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.mkv', '.avi', '.m4v']);
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.flac', '.aac']);
+const DOC_EXTS = new Set(['.txt', '.docx', '.xlsx']);
 // 可直接预览的格式；其余（heic/tiff/psd/mov/mkv 等）标为仅下载
-const PREVIEWABLE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.webm', '.mp3', '.wav']);
+const PREVIEWABLE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.webm', '.mp3', '.wav', '.txt', '.docx', '.xlsx']);
 
 function kindOfExt(ext) {
   if (IMAGE_EXTS.has(ext)) return 'image';
   if (VIDEO_EXTS.has(ext)) return 'video';
   if (AUDIO_EXTS.has(ext)) return 'audio';
+  if (DOC_EXTS.has(ext)) return 'doc';
   return 'other';
 }
 
@@ -1261,6 +1263,32 @@ function createHost(options = {}) {
     return sendJson(res, 200, { ok: true, space });
   }
 
+  // ---------- 团队语音厅（信令转发，音频点对点不经主机） ----------
+  // 每客户端一份语音状态；名册按画布房间广播，信令只转发给同房间目标成员。
+  function voiceRoster(canvasId) {
+    const room = rooms.get(canvasId);
+    const seen = new Map();
+    if (room) {
+      for (const c of room) {
+        if (!c.memberId) continue;
+        const v = c.voice || {};
+        const prev = seen.get(c.memberId);
+        // 同成员多端：任一端开麦/说话即算开
+        seen.set(c.memberId, {
+          memberId: c.memberId,
+          micOn: !!(v.micOn || (prev && prev.micOn)),
+          listenOn: v.listenOn !== false,
+          speaking: !!(v.speaking || (prev && prev.speaking)),
+        });
+      }
+    }
+    return [...seen.values()];
+  }
+  function broadcastVoiceRoster(canvasId) {
+    if (!canvasId) return;
+    broadcastRoom(canvasId, { t: 'voice.roster', canvasId, members: voiceRoster(canvasId) });
+  }
+
   // ---------- WebSocket 房间与同步 ----------
   function leaveRoom(client) {
     if (!client.canvasId) return;
@@ -1274,8 +1302,11 @@ function createHost(options = {}) {
         t: 'select', canvasId: client.canvasId, memberId: client.memberId, cardIds: [],
       }, client);
     }
+    const leftCanvasId = client.canvasId;
     client.canvasId = null;
     client.selectCardIds = [];
+    client.voice = { micOn: false, listenOn: true, speaking: false };
+    broadcastVoiceRoster(leftCanvasId);
   }
 
   function enterRoom(client, canvasId) {
@@ -1286,9 +1317,11 @@ function createHost(options = {}) {
     }
     if (client.canvasId !== canvasId) leaveRoom(client);
     client.canvasId = canvasId;
+    client.voice = { micOn: false, listenOn: true, speaking: false }; // 默认闭麦进厅
     if (!rooms.has(canvasId)) rooms.set(canvasId, new Set());
     rooms.get(canvasId).add(client);
     sendTo(client, { t: 'canvas', canvas });
+    broadcastVoiceRoster(canvasId);
     // 把房间里其他人当前的选中状态发给新进来的人
     for (const other of rooms.get(canvasId)) {
       if (other !== client && other.selectCardIds && other.selectCardIds.length) {
@@ -1606,6 +1639,33 @@ function createHost(options = {}) {
         broadcastWatchRoom(room, client);
         break;
       }
+      case 'voice.state': {
+        if (!client.canvasId || msg.canvasId !== client.canvasId) break;
+        client.voice = {
+          micOn: !!msg.micOn,
+          listenOn: msg.listenOn !== false,
+          speaking: !!(msg.speaking && msg.micOn),
+        };
+        broadcastVoiceRoster(client.canvasId);
+        break;
+      }
+      case 'voice.signal': {
+        // WebRTC 信令只转发给同画布房间的目标成员，限大小防滥用
+        if (!client.canvasId || msg.canvasId !== client.canvasId || !msg.to) break;
+        const raw = JSON.stringify(msg.signal || {});
+        if (raw.length > 65536) break;
+        const room = rooms.get(client.canvasId);
+        if (!room) break;
+        for (const c of room) {
+          if (c !== client && c.memberId === msg.to) {
+            sendTo(c, {
+              t: 'voice.signal', canvasId: client.canvasId,
+              from: client.memberId, signal: msg.signal,
+            });
+          }
+        }
+        break;
+      }
       default:
         break;
     }
@@ -1614,6 +1674,7 @@ function createHost(options = {}) {
   function onWsConnection(conn) {
     const client = {
       conn, memberId: null, canvasId: null, selectCardIds: [], watchRoomId: null,
+      voice: { micOn: false, listenOn: true, speaking: false },
     };
     clients.add(client);
     conn.on('message', (data, isBinary) => {

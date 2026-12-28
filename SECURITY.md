@@ -30,6 +30,8 @@ Boundless 是**仅限内网、可信网络**的协作工具，安全模型刻意
 - **No telemetry.** Boundless makes no outbound internet connections: no analytics, crash reports, update checks, or account servers.
 - All space data (original files, canvases, member list, logs) lives in the host's chosen data folder. Whoever controls the host PC controls the data; protect that PC and its backups accordingly (disk encryption, OS accounts, backup location).
 - Client PCs keep a local preview/thumbnail cache, separate from the install folder; clearing it loses nothing.
+- Voice audio is peer-to-peer between teammates' PCs on the LAN (WebRTC with no STUN/TURN servers; the host only relays signaling and stores no audio). The microphone is only requested when a user turns their mic on, and the app grants only audio permission.
+- Document previews (txt/docx/xlsx) are parsed locally in the renderer with size caps; document text is escaped before display and never executed. Originals are stored and served as-is.
 - Uploaded files are stored and served as-is. Treat anything put on a canvas as visible to everyone who can join the space, and downloadable in original quality.
 
 ## Known limitations

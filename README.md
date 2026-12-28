@@ -6,7 +6,7 @@
 
 [中文说明](README.zh-CN.md) · [Install guide / 安装说明](INSTALL.md) · [Security](SECURITY.md)
 
-Boundless is a free, open-source **infinite canvas for a team on the same office network (LAN)**. Drag images, video and audio onto a shared canvas, see who is looking at what, watch a clip together, and download the **original file** — byte for byte, never recompressed.
+Boundless is a free, open-source **infinite canvas for a team on the same office network (LAN)**. Drag images, video, audio and documents onto a shared canvas, see who is looking at what, watch a clip together, and download the **original file** — byte for byte, never recompressed.
 
 The first person who creates a space becomes the **host**: their PC stores the files and serves the team. Everyone else on the same network is **auto-discovered** — type your name and you're in. No account, no password, no cloud.
 
@@ -15,7 +15,7 @@ The first person who creates a space becomes the **host**: their PC stores the f
 **It is:**
 
 - A shared infinite canvas for a small team on one local network
-- Upload / preview / download of **original files** (images, video, audio, text notes)
+- Upload / preview / download of **original files** (images, video, audio, txt/docx/xlsx documents, text notes)
 - Real-time sync: cards, frames, selections and presence, per canvas room
 - Self-hosted by design — the host PC *is* the server
 
@@ -34,8 +34,11 @@ The first person who creates a space becomes the **host**: their PC stores the f
 - **Presence** — animated avatars (upload GIF/WebP/APNG/short MP4, ≤10 MB, ≤10 s), name + color identity, live selection outlines showing who has what selected.
 - **Fullscreen immersive mode** — F11 or the top-bar Fullscreen button hides the sidebar and top bar, leaving only the canvas; Esc or the floating button exits.
 - **Watch together** — invite teammates into a watch room; play/pause/seek stay in sync with the host of the room.
-- **Organize** — frames, bookmarks, an asset library, full-text + pinyin-initial search across canvases, cards, assets and members.
-- **Safety nets** — trash with restore (space admins can empty it in one click; emptying is irreversible), operation log, one-click canvas export as a zip (originals + canvas data), and scheduled/manual backup of the whole data folder to a second location.
+- **Groups (ComfyUI-style)** — nearly transparent frames (border + title only, never obscuring the art); cards sit freely inside, dragging the title moves the whole group; frames resize from all edges/corners; the group title scales separately so its font grows; frame and title colors are switchable. Dragging a card shows dashed alignment guides that vanish on drop (no forced snapping).
+- **Team voice hall** — one voice room per canvas with independent mic (speak/mute) and speaker (listen/mute) toggles in the top bar, muted by default on entry, speaking state shown by avatars. Audio is peer-to-peer on the LAN — no internet, nothing stored on the host.
+- **Document cards** — drop txt/docx/xlsx onto the canvas: txt full text, docx headings/paragraphs/tables/images, xlsx with sheet tabs. Two freely switchable views: fit-all (whole document shrunk into the card, small but complete) and paginated (page-by-page, large and clear). Originals always download unchanged; no Office editing.
+- **Organize** — bookmarks, an asset library, full-text + pinyin-initial search across canvases, cards, assets and members.
+- **Safety nets** — trash with restore (emptying it needs three confirmations; emptying is irreversible), operation log, one-click canvas export as a zip (originals + canvas data), and scheduled/manual backup of the whole data folder to a second location.
 - **Install ≠ data** — the app, the host data folder and the local cache are separate. Reinstalling or uninstalling the app does not delete your space data.
 
 ## Quick start
@@ -67,7 +70,15 @@ This downloads the latest `Boundless-Setup` from GitHub Releases, verifies its S
 
 ## No telemetry
 
-Boundless makes **no outbound internet connections**. There is no analytics, crash reporting, update check phoning home, or account server. All traffic is between PCs on your LAN: UDP discovery plus HTTP/WebSocket to the host PC. If you unplug the internet, Boundless keeps working.
+Boundless makes **no outbound internet connections**. There is no analytics, crash reporting, update check phoning home, or account server. All traffic is between PCs on your LAN: UDP discovery, HTTP/WebSocket to the host PC, and peer-to-peer voice audio (no STUN/TURN internet services). If you unplug the internet, Boundless keeps working.
+
+## What's new in v1.0.3 (2026-12-28)
+
+- Groups reworked: nearly transparent fill, resize from all edges/corners, drag title to move the group, separately scalable title font, switchable frame/title colors; dashed alignment guides while dragging (gone on drop, no snapping).
+- Team voice hall: real-time voice per canvas, independent mic/speaker toggles, muted by default, speaking state by avatars; peer-to-peer on the LAN.
+- Document cards: txt/docx/xlsx preview on canvas with fit-all / paginated views, mode synced with the card; originals unchanged.
+- Emptying the trash and permanent deletion now require three confirmations.
+- Upgrading from v1.0.2: install over the old version; space data is untouched. Everyone should run the same version (voice needs both sides on v1.0.3).
 
 ## What's new in v1.0.2 (2026-12-27)
 
@@ -85,6 +96,8 @@ Boundless makes **no outbound internet connections**. There is no analytics, cra
 - **Host must be on.** If the host PC is off, asleep, or Boundless is closed, nobody can enter the space. Pick a reasonably always-on PC as host, and keep backups.
 - **Unsigned installer.** Expect the SmartScreen prompt described above.
 - **Windows first.** The packaged build targets Windows x64 (NSIS installer + portable zip).
+- **Document preview is read-only rendering.** Complex layout (special fonts, comments, formula results, macros) may differ from Office; very large documents are truncated in preview while the original stays complete and downloadable. Edit by downloading and using Office.
+- **Voice is LAN peer-to-peer.** It may not connect across subnets or isolated Wi-Fi; with many people each PC carries several audio streams, so it suits small teams.
 
 ## Development
 

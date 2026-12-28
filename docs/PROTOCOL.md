@@ -24,7 +24,7 @@
 
 ## 卡片 card
 {id,kind:'image'|'video'|'audio'|'text'|'note',fileId?,text?,x,y,w,h,z,locked,groupId?,createdBy,createdAt,updatedBy,updatedAt}
-frame {id,title,x,y,w,h,color,locked,createdBy}
+frame {id,title,x,y,w,h,color,titleColor,titleScale,locked,createdBy}
 
 ## HTTP API（JSON，错误 {error:"中文人话"}）
 - GET /api/info -> {spaceName,hostName,version,online,diskFree,diskTotal,storageUsed}
@@ -57,6 +57,9 @@ frame {id,title,x,y,w,h,color,locked,createdBy}
 - {t:'op',canvasId,op:{kind:'card.add'|'card.update'|'card.delete'|'frame.add'|'frame.update'|'frame.delete'|'bookmark.add'|'bookmark.delete',card?/frame?/id?,patch?},opId}
 - {t:'select',canvasId,cardIds:[]} 在场选中（颜色+名字+头像由成员表推导）
 - {t:'watch.invite',canvasId,cardId} / {t:'watch.join',roomId} / {t:'watch.leave'} / {t:'watch.state',roomId,playing,time,rate}（仅房主）
+- {t:'voice.state',canvasId,micOn,listenOn,speaking} 语音厅状态（默认闭麦）
+- {t:'voice.signal',canvasId,to,signal} WebRTC 信令（SDP/ICE），服务端只转发给同房间目标成员，限 64KB；音频点对点不经主机，无 STUN/TURN
+- 文档卡 card.kind='doc'，含 docType(txt/docx/xlsx) 与 docMode(fit/page，随卡同步)
 服务端->客户端：
 - {t:'welcome',member,members,projects,canvases}
 - {t:'members',members:[{...online}]} 成员变化
@@ -66,6 +69,8 @@ frame {id,title,x,y,w,h,color,locked,createdBy}
 - {t:'select',canvasId,memberId,cardIds} 只发同房间
 - {t:'watch.invited',roomId,canvasId,cardId,fromMemberId,fileId}
 - {t:'watch.room',room:{id,cardId,fileId,hostId,members:[memberId],playing,time,rate,updatedAt}}
+- {t:'voice.roster',canvasId,members:[{memberId,micOn,listenOn,speaking}]} 只发同房间
+- {t:'voice.signal',canvasId,from,signal} 转发的 WebRTC 信令
 - {t:'notice',text} 托盘红点类提示（如新上传）
 服务端权威：op 落盘后广播；card 同一时间一人拖由 select 状态在客户端提示，服务端 last-write-wins 并记录 oplog。
 
